@@ -21,7 +21,8 @@ QtObject {
     /// Stills what moves on its own, over and over. What answers a click, a
     /// hover or new data still moves. Performance mode includes it.
     property bool reduceMotionSetting: false
-    /// As little drawn as can be: nothing animates, not even fades.
+    /// As little drawn as can be: nothing animates, not even fades. Set by
+    /// the user, or for want of a GPU (AppWindow.softwareRendering).
     property bool performanceMode: false
     /// No decorative shapes; ones that mean something stay
     /// (`MaterialShape.keepsShape`).

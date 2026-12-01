@@ -34,6 +34,10 @@ pub mod qobject {
         #[qinvokable]
         fn scheme(self: Pin<&mut Self>, id: &QString, dark: bool) -> QString;
 
+        /// Whether a `GL_RENDERER` draws on the processor (see `graphics`).
+        #[qinvokable]
+        fn is_software_renderer(&self, name: &QString) -> bool;
+
         /// `file://` URL of a bundled font, or empty when it isn't installed.
         #[qinvokable]
         fn font_file(&self, name: &QString) -> QString;
@@ -81,6 +85,7 @@ use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
 
 use crate::app::App;
+use crate::graphics;
 use crate::layout::{self, Layout};
 use crate::paths;
 use crate::prefs::Prefs;
@@ -150,6 +155,10 @@ impl qobject::Config {
             self.as_mut().report(Err(e));
         }
         QString::from(&resolved.scheme.to_json().to_string())
+    }
+
+    pub fn is_software_renderer(&self, name: &QString) -> bool {
+        graphics::is_software_renderer(&name.to_string())
     }
 
     pub fn font_file(&self, name: &QString) -> QString {

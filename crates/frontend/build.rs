@@ -97,6 +97,6 @@ fn main() {
     CxxQtBuilder::new_qml_module(module)
         .qrc_resources(QResources::new().resource(QResource::new().files(scripts)).resource(shaders()))
         .qt_module("Quick")
-        .files(["src/monitor.rs", "src/config.rs", "src/fleet.rs"])
+        .files(["src/monitor.rs", "src/config.rs", "src/fleet.rs", "src/graphics.rs"])
         .build();
 }

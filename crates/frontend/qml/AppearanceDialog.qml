@@ -11,6 +11,8 @@ StyledDialog {
 
     property var prefs: ({})
     property bool dark: true
+    /// Performance mode is on for want of a GPU, whatever its setting says.
+    property bool softwareRendering: false
     property var themes: []
 
     signal themeSelected(string id)
@@ -280,7 +282,8 @@ StyledDialog {
                 }
                 SettingRow {
                     label: qsTr("Performance Mode")
-                    note: qsTr("no animations at all, not even fades")
+                    note: root.softwareRendering ? qsTr("on for now, as there is no GPU acceleration")
+                                                 : qsTr("no animations at all, not even fades")
                     value: root.prefs.performance_mode ?? false
                     onClicked: root.preferenceEdited("performance_mode", !value)
                 }

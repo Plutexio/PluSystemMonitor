@@ -3,6 +3,7 @@ mod app_model;
 mod assets;
 mod config;
 mod fleet;
+mod graphics;
 mod layout;
 mod monitor;
 mod prefs;
@@ -27,6 +28,9 @@ fn main() {
     let mut engine = QQmlApplicationEngine::new();
     if let Some(engine) = engine.as_mut() {
         engine.load(&QUrl::from(which.root_qml()));
+    }
+    if let Some(engine) = engine.as_mut() {
+        graphics::report_renderer(engine);
     }
 
     if let Some(app) = app.as_mut() {

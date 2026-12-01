@@ -4,7 +4,7 @@ import PluSystemMonitor
 // What both apps' windows have: the frameless window on layer0 with its
 // edges, the preferences, the theme, the connection to a machine, the other
 // machines' updates, and the dialogs for those. An app puts its drawer and
-// sheet inside (they land in the frame) and its own dialogs beside them.
+// sheet inside (they land in the frame, above the notice) and its own dialogs beside them.
 Window {
     id: window
 
@@ -27,7 +27,14 @@ Window {
     readonly property alias connectionDialog: connectionDialog
     readonly property alias updatesDialog: updatesDialog
     readonly property alias appearanceDialog: appearanceDialog
-    default property alias content: frame.data
+    default property alias content: body.data
+
+    /// What OpenGL draws with, set once there is a first frame (graphics.h).
+    property string glRenderer
+    /// No GPU: every frame is drawn on the processor, and each animation
+    /// keeps several cores busy. Nothing moves then, whatever the preferences.
+    readonly property bool softwareRendering: frame.GraphicsInfo.api === GraphicsInfo.Software
+                                              || Config.isSoftwareRenderer(glRenderer)
 
     /// `--open <name>` on the command line, for screenshots of a dialog.
     /// Connection, updates and appearance open by themselves.
@@ -128,7 +135,7 @@ Window {
     Binding {
         target: Appearance
         property: "performanceMode"
-        value: window.prefs.performance_mode ?? false
+        value: window.softwareRendering || (window.prefs.performance_mode ?? false)
     }
     Binding {
         target: Appearance
@@ -199,6 +206,22 @@ Window {
         border.width: window.maximized ? 0 : 1
         border.color: Appearance.colors.layer0Border
 
+        Item {
+            id: body
+
+            width: parent.width
+            height: notice.visible ? notice.y : parent.height
+        }
+
+        SoftwareRenderingNotice {
+            id: notice
+
+            x: window.gutter
+            y: parent.height - height - window.gutter
+            width: parent.width - 2 * window.gutter
+            softwareRendering: window.softwareRendering
+        }
+
         WindowEdges {
             anchors.fill: parent
             visible: !window.maximized
@@ -253,6 +276,7 @@ Window {
         id: appearanceDialog
         prefs: window.prefs
         dark: window.wantsDark
+        softwareRendering: window.softwareRendering
         onThemeSelected: id => window.changeTheme(() => window.setPref("theme", id))
         onModeSelected: mode => window.changeTheme(() => window.setPref("theme_mode", mode))
         onPreferenceEdited: (key, value) => window.setPref(key, value)
