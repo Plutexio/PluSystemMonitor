@@ -23,6 +23,8 @@ Rectangle {
     readonly property var info: details ? details.info : null
     readonly property var stats: details ? details.stats : null
     readonly property bool paused: stats !== null && stats.state === "T"
+    // Daemons before protocol 9 don't report CPU time.
+    readonly property bool cpuTimeKnown: monitor.daemonVersion >= 9
 
     onPidChanged: reload()
 
@@ -175,8 +177,30 @@ Rectangle {
                 value: root.info ? Format.duration(clock.now - root.info.started_ms) : ""
             }
             Stat {
+                visible: root.cpuTimeKnown
+                label: "CPU Time"
+                value: root.stats ? Format.cpuTime(root.stats.cpu_time_ms) : ""
+                valueColor: Appearance.colors.cpu
+            }
+            // What it has averaged since it started: the steady sippers that
+            // never top the CPU column but never rest either.
+            Stat {
+                visible: root.cpuTimeKnown
+                label: "Average CPU"
+                value: !root.details ? ""
+                     : root.details.averageCpu !== null ? root.details.averageCpu.toFixed(1) + "%"
+                     : "After 1 min"
+                valueColor: Appearance.colors.cpu
+            }
+            Stat {
                 label: "Nice"
                 value: root.stats ? root.stats.nice : ""
+            }
+            // Helpers it spawns that come and go between samples.
+            Stat {
+                visible: root.cpuTimeKnown && root.stats !== null && root.stats.children_cpu_time_ms > 0
+                label: "Ended Children's CPU"
+                value: root.stats ? Format.cpuTime(root.stats.children_cpu_time_ms) : ""
             }
         }
 

@@ -63,6 +63,20 @@ QtObject {
         }
     }
 
+    // CPU time the way top counts it: "12.3 s", "4:05", "1:04:05" (hours
+    // keep counting past a day, so busy daemons compare at a glance).
+    function cpuTime(ms) {
+        const s = Math.max(0, ms) / 1000
+        if (s < 60)
+            return s.toFixed(1) + " s"
+        const whole = Math.floor(s)
+        const pad = n => String(n).padStart(2, "0")
+        const minutes = Math.floor(whole / 60) % 60
+        const hours = Math.floor(whole / 3600)
+        return hours > 0 ? hours + ":" + pad(minutes) + ":" + pad(whole % 60)
+                         : minutes + ":" + pad(whole % 60)
+    }
+
     // "3 h 12 min", "45 s", "2 d 4 h": the two largest units are enough.
     function duration(ms) {
         let s = Math.max(0, Math.floor(ms / 1000))

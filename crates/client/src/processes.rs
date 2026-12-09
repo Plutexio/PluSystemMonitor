@@ -16,6 +16,34 @@ pub struct Process {
 pub struct ProcessTable {
     processes: HashMap<u32, Process>,
     apps: HashMap<String, AppInfo>,
+    clock: Clock,
+}
+
+/// How long a process runs before it gets a lifetime CPU average.
+pub const AVERAGE_AFTER_MS: u64 = 60_000;
+
+/// The daemon's view of "now", for lifetime averages: its own clock, so the
+/// frontend's doesn't have to agree with a remote machine's.
+#[derive(Default, Clone, Copy)]
+struct Clock {
+    now_ms: u64,
+    cores: usize,
+}
+
+impl Process {
+    /// Share of the whole machine used on average since the process started,
+    /// 0.0..=100.0 like [`ProcessStats::cpu`]. Catches processes that never
+    /// spike but never rest either. `None` until it has run for
+    /// [`AVERAGE_AFTER_MS`]: before that, starting up is most of the average.
+    pub fn average_cpu(&self, table: &ProcessTable) -> Option<f64> {
+        let Clock { now_ms, cores } = table.clock;
+        let age_ms = now_ms.saturating_sub(self.info.started_ms);
+        if cores == 0 || age_ms < AVERAGE_AFTER_MS {
+            return None;
+        }
+        let share = self.stats.cpu_time_ms as f64 / (age_ms as f64 * cores as f64);
+        Some((share * 100.0).min(100.0))
+    }
 }
 
 impl ProcessTable {
@@ -43,6 +71,8 @@ impl ProcessTable {
                 nice: 0,
                 gpu: None,
                 gpu_memory: None,
+                cpu_time_ms: 0,
+                children_cpu_time_ms: 0,
             };
             self.processes.insert(info.pid, Process { info, stats });
         }
@@ -51,6 +81,12 @@ impl ProcessTable {
                 process.stats = stats;
             }
         }
+    }
+
+    /// The latest sample's time (daemon clock, ms since the epoch) and the
+    /// machine's core count, which [`Process::average_cpu`] measures against.
+    pub fn set_clock(&mut self, now_ms: u64, cores: usize) {
+        self.clock = Clock { now_ms, cores };
     }
 
     pub fn clear(&mut self) {
@@ -81,7 +117,7 @@ impl ProcessTable {
 
 pub struct Query<'a> {
     /// One of name, pid, user, cpu, memory, read, write, threads, state, nice,
-    /// gpu, gpuMemory.
+    /// gpu, gpuMemory, cpuTime, avgCpu.
     pub sort: &'a str,
     pub descending: bool,
     /// Matched case-insensitively against name, command and user, or as a PID prefix.
@@ -102,7 +138,13 @@ pub fn select(table: &ProcessTable, query: &Query) -> Vec<Process> {
         .cloned()
         .collect();
     rows.sort_by(|a, b| {
-        let by_key = compare(a, b, query.sort);
+        let by_key = match query.sort {
+            "avgCpu" => {
+                let average = |p: &Process| p.average_cpu(table).unwrap_or(-1.0);
+                average(a).total_cmp(&average(b))
+            }
+            key => compare(a, b, key),
+        };
         let by_key = if query.descending {
             by_key.reverse()
         } else {
@@ -139,6 +181,7 @@ fn compare(a: &Process, b: &Process, key: &str) -> Ordering {
             .unwrap_or(-1.0)
             .total_cmp(&b.stats.gpu.unwrap_or(-1.0)),
         "gpuMemory" => a.stats.gpu_memory.cmp(&b.stats.gpu_memory),
+        "cpuTime" => a.stats.cpu_time_ms.cmp(&b.stats.cpu_time_ms),
         _ => Ordering::Equal,
     }
 }
@@ -170,6 +213,8 @@ mod tests {
             nice: 0,
             gpu: None,
             gpu_memory: None,
+            cpu_time_ms: 0,
+            children_cpu_time_ms: 0,
         };
         (info, stats)
     }
@@ -235,6 +280,30 @@ mod tests {
         q.filter = "";
         q.uid = Some(1000);
         assert_eq!(pids(&select(&table, &q)), [10, 11, 14]);
+    }
+
+    #[test]
+    fn averages_cpu_over_the_lifetime() {
+        let mut table = table();
+        let mut set = |pid: u32, started_ms: u64, cpu_time_ms: u64| {
+            let process = table.processes.get_mut(&pid).unwrap();
+            process.info.started_ms = started_ms;
+            process.stats.cpu_time_ms = cpu_time_ms;
+        };
+        // 80 s on 4 cores is 320 s of CPU; 32 s of it is 10 %.
+        set(10, 120_000, 32_000);
+        // Busy, but too young to judge.
+        set(11, 170_000, 20_000);
+        // A light, long-lived one: 20 % of one core is 5 %.
+        set(12, 0, 40_000);
+        table.set_clock(200_000, 4);
+        let average = |pid| table.get(pid).unwrap().average_cpu(&table);
+        assert!((average(10).unwrap() - 10.0).abs() < 1e-9);
+        assert_eq!(average(11), None);
+        assert!((average(12).unwrap() - 5.0).abs() < 1e-9);
+        // Too young to judge sorts below idle.
+        assert_eq!(pids(&select(&table, &query("avgCpu", true))), [10, 12, 14, 11]);
+        assert_eq!(pids(&select(&table, &query("cpuTime", true))), [12, 10, 11, 14]);
     }
 
     #[test]

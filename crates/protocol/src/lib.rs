@@ -34,7 +34,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 /// Bumped with every change to the message types, compatible or not.
-pub const PROTOCOL_VERSION: u32 = 8;
+pub const PROTOCOL_VERSION: u32 = 9;
 
 /// The oldest peer this build still talks to. Raised (to `PROTOCOL_VERSION`)
 /// only by changes older peers can't cope with.
@@ -45,6 +45,9 @@ pub const INFO_SINCE: u32 = 6;
 
 /// The first version with fan control messages.
 pub const FANS_SINCE: u32 = 7;
+
+/// The first version whose processes report their CPU time.
+pub const CPU_TIME_SINCE: u32 = 9;
 
 /// The git commit this was built from (short hash), or "unknown".
 pub const BUILD_COMMIT: &str = env!("PLUSYSMON_COMMIT");
@@ -470,6 +473,14 @@ pub struct ProcessStats {
     pub gpu: Option<f32>,
     /// Video memory in bytes, for processes holding any.
     pub gpu_memory: Option<u64>,
+    /// CPU time used since it started (user + system, all threads), in
+    /// milliseconds (since 9).
+    #[serde(default)]
+    pub cpu_time_ms: u64,
+    /// CPU time of its children that have exited and been waited for, in
+    /// milliseconds (since 9): what short-lived helpers it keeps spawning cost.
+    #[serde(default)]
+    pub children_cpu_time_ms: u64,
 }
 
 pub fn encode<T: Serialize>(msg: &T) -> Vec<u8> {

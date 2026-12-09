@@ -15,6 +15,8 @@ pub struct App {
     pub write_rate: u64,
     pub gpu: f64,
     pub gpu_memory: u64,
+    /// CPU time its current processes have used, in milliseconds.
+    pub cpu_time_ms: u64,
     /// Sorted, so the details list is stable.
     pub pids: Vec<u32>,
 }
@@ -39,6 +41,7 @@ pub fn group(table: &ProcessTable) -> (Vec<App>, usize) {
             write_rate: 0,
             gpu: 0.0,
             gpu_memory: 0,
+            cpu_time_ms: 0,
             pids: Vec::new(),
         });
         let stats = &process.stats;
@@ -48,6 +51,7 @@ pub fn group(table: &ProcessTable) -> (Vec<App>, usize) {
         app.write_rate += stats.write_rate.unwrap_or(0);
         app.gpu = (app.gpu + stats.gpu.unwrap_or(0.0) as f64).min(100.0);
         app.gpu_memory += stats.gpu_memory.unwrap_or(0);
+        app.cpu_time_ms += stats.cpu_time_ms;
         app.pids.push(process.info.pid);
     }
     let apps = apps
@@ -119,6 +123,8 @@ mod tests {
                 nice: 0,
                 gpu: (cpu > 10.0).then_some(cpu * 2.0),
                 gpu_memory: (cpu > 10.0).then_some(1 << 30),
+                cpu_time_ms: 0,
+                children_cpu_time_ms: 0,
             },
         )
     }

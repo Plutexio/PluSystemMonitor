@@ -164,6 +164,7 @@ pub mod qobject {
         /// Largest values among the shown rows, for scaling in-cell bars.
         #[qproperty(f64, max_cpu, cxx_name = "maxCpu")]
         #[qproperty(f64, max_memory, cxx_name = "maxMemory")]
+        #[qproperty(f64, max_average_cpu, cxx_name = "maxAverageCpu")]
         type ProcessModel = super::ProcessModelRust;
 
         /// Rebuilds the rows from the monitor's table; call on `processesUpdated`.
@@ -611,12 +612,14 @@ impl qobject::Monitor {
             "writeRate": app.write_rate,
             "gpu": app.gpu,
             "gpuMemory": app.gpu_memory,
+            "cpuTimeMs": app.cpu_time_ms,
             "processes": processes.iter().map(|p| json!({
                 "pid": p.info.pid,
                 "name": p.info.name,
                 "cpu": p.stats.cpu,
                 "memory": p.stats.memory,
                 "gpu": p.stats.gpu,
+                "cpuTimeMs": p.stats.cpu_time_ms,
             })).collect::<Vec<_>>(),
         });
         QString::from(&details.to_string())
@@ -648,6 +651,7 @@ impl qobject::Monitor {
             "info": info,
             "stats": stats,
             "parentName": parent,
+            "averageCpu": table.get(info.pid).map(|p| p.average_cpu(table)),
         });
         QString::from(&details.to_string())
     }
@@ -831,6 +835,10 @@ impl qobject::Monitor {
     /// Publishes the latest sample to QML.
     fn show(mut self: Pin<&mut Self>, sample: &Sample) {
         let cores: Vec<f64> = sample.cpu.per_core.iter().map(|&c| c as f64).collect();
+        self.as_mut()
+            .rust_mut()
+            .processes
+            .set_clock(sample.timestamp_ms, cores.len());
         self.as_mut().set_cpu_cores(QList::from(cores));
         let fans = serde_json::to_string(&sample.fans).expect("fan states serialize");
         if self.fan_states().to_string() != fans {
@@ -875,6 +883,8 @@ const ROLES: &[&str] = &[
     "mine",
     "gpu",
     "gpuMemory",
+    "cpuTime",
+    "averageCpu",
 ];
 const USER_ROLE: i32 = 0x0100;
 
@@ -891,7 +901,10 @@ pub struct ProcessModelRust {
     count: i32,
     max_cpu: f64,
     max_memory: f64,
-    rows: Vec<Process>,
+    max_average_cpu: f64,
+    /// With each process' lifetime CPU average (-1 while it is too young),
+    /// which needs the whole table.
+    rows: Vec<(Process, f64)>,
 }
 
 impl Default for ProcessModelRust {
@@ -906,6 +919,7 @@ impl Default for ProcessModelRust {
             count: 0,
             max_cpu: 0.0,
             max_memory: 0.0,
+            max_average_cpu: 0.0,
             rows: Vec::new(),
         }
     }
@@ -950,17 +964,29 @@ impl qobject::ProcessModel {
                         uid: uid.filter(|_| *self.only_mine()),
                         kernel_threads: *self.show_kernel_threads(),
                     };
-                    processes::select(&monitor.rust().processes, &query)
+                    let table = &monitor.rust().processes;
+                    processes::select(table, &query)
+                        .into_iter()
+                        .map(|p| {
+                            let average = p.average_cpu(table).unwrap_or(-1.0);
+                            (p, average)
+                        })
+                        .collect()
                 }
                 None => Vec::new(),
             }
         };
 
-        let max_cpu = rows.iter().map(|p| p.stats.cpu as f64).fold(0.0, f64::max);
+        let rows: Vec<(Process, f64)> = rows;
+        let max_cpu = rows
+            .iter()
+            .map(|(p, _)| p.stats.cpu as f64)
+            .fold(0.0, f64::max);
         let max_memory = rows
             .iter()
-            .map(|p| p.stats.memory as f64)
+            .map(|(p, _)| p.stats.memory as f64)
             .fold(0.0, f64::max);
+        let max_average_cpu = rows.iter().map(|&(_, a)| a).fold(0.0, f64::max);
         let old = self.rows.len() as i32;
         let new = rows.len() as i32;
         let root = QModelIndex::default();
@@ -987,6 +1013,7 @@ impl qobject::ProcessModel {
         }
         self.as_mut().set_max_cpu(max_cpu);
         self.as_mut().set_max_memory(max_memory);
+        self.as_mut().set_max_average_cpu(max_average_cpu);
         self.set_count(new);
     }
 
@@ -994,24 +1021,23 @@ impl qobject::ProcessModel {
         usize::try_from(row)
             .ok()
             .and_then(|row| self.rows.get(row))
-            .map_or(-1, |p| p.info.pid as i32)
+            .map_or(-1, |(p, _)| p.info.pid as i32)
     }
 
     pub fn row_of(&self, pid: i32) -> i32 {
         self.rows
             .iter()
-            .position(|p| p.info.pid as i32 == pid)
+            .position(|(p, _)| p.info.pid as i32 == pid)
             .map_or(-1, |row| row as i32)
     }
 
     pub fn data(&self, index: &QModelIndex, role: i32) -> QVariant {
-        let Some(process) = usize::try_from(index.row())
+        let Some((Process { info, stats }, average_cpu)) = usize::try_from(index.row())
             .ok()
             .and_then(|row| self.rows.get(row))
         else {
             return QVariant::default();
         };
-        let Process { info, stats } = process;
         let rate = |r: Option<u64>| r.map_or(-1.0, |r| r as f64);
         match ROLES.get((role - USER_ROLE) as usize).copied() {
             Some("pid") => QVariant::from(&(info.pid as i32)),
@@ -1027,6 +1053,8 @@ impl qobject::ProcessModel {
             Some("nice") => QVariant::from(&stats.nice),
             Some("gpu") => QVariant::from(&stats.gpu.map_or(-1.0, |g| g as f64)),
             Some("gpuMemory") => QVariant::from(&stats.gpu_memory.map_or(-1.0, |m| m as f64)),
+            Some("cpuTime") => QVariant::from(&(stats.cpu_time_ms as f64)),
+            Some("averageCpu") => QVariant::from(average_cpu),
             Some("mine") => {
                 // SAFETY: see `refresh`.
                 let uid = unsafe { self.monitor().as_ref() }.map(|m| *m.uid());

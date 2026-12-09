@@ -148,7 +148,8 @@ Rectangle {
                     { label: "GPU", key: "gpu", color: Appearance.colors.gpu },
                     { label: "GPU Memory", key: "gpuMemory", color: Appearance.colors.gpu },
                     { label: "Disk Read", key: "readRate", color: Appearance.colors.onSurface },
-                    { label: "Disk Write", key: "writeRate", color: Appearance.colors.onSurface }
+                    { label: "Disk Write", key: "writeRate", color: Appearance.colors.onSurface },
+                    { label: "CPU Time", key: "cpuTimeMs", color: Appearance.colors.cpu }
                 ]
 
                 Column {
@@ -175,6 +176,8 @@ Rectangle {
                                 return Format.bytes(value)
                             if (modelData.key === "gpu")
                                 return value.toFixed(0) + "%"
+                            if (modelData.key === "cpuTimeMs")
+                                return root.monitor.daemonVersion >= 9 ? Format.cpuTime(value) : "—"
                             return Format.rate(value) || "0 B/s"
                         }
                         color: modelData.color

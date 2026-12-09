@@ -805,6 +805,7 @@ mod tests {
             write_rate: 0,
             gpu,
             gpu_memory: 4,
+            cpu_time_ms: 0,
             pids: vec![1],
         }
     }

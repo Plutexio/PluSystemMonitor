@@ -23,6 +23,8 @@ Item {
         pid: { title: "PID", width: 76, align: Text.AlignRight, sort: "pid" },
         user: { title: "User", width: 112, align: Text.AlignLeft, sort: "user" },
         cpu: { title: "CPU", width: 92, align: Text.AlignRight, sort: "cpu" },
+        cpuTime: { title: "CPU Time", width: 104, align: Text.AlignRight, sort: "cpuTime" },
+        avgCpu: { title: "Avg CPU", width: 96, align: Text.AlignRight, sort: "avgCpu" },
         memory: { title: "Memory", width: 108, align: Text.AlignRight, sort: "memory" },
         gpu: { title: "GPU", width: 84, align: Text.AlignRight, sort: "gpu" },
         gpuMemory: { title: "GPU Memory", width: 116, align: Text.AlignRight, sort: "gpuMemory" },
@@ -32,7 +34,7 @@ Item {
         state: { title: "State", width: 116, align: Text.AlignLeft, sort: "state" },
         nice: { title: "Nice", width: 64, align: Text.AlignRight, sort: "nice" }
     })
-    readonly property var allColumns: ["pid", "user", "cpu", "memory", "gpu", "gpuMemory", "read", "write", "threads", "state", "nice"]
+    readonly property var allColumns: ["pid", "user", "cpu", "cpuTime", "avgCpu", "memory", "gpu", "gpuMemory", "read", "write", "threads", "state", "nice"]
 
     readonly property real sidePadding: 16
     readonly property real minNameWidth: 200
@@ -48,8 +50,14 @@ Item {
         return columnDefs[key].width * columnScale
     }
 
+    // Daemons before protocol 9 don't report CPU time.
+    readonly property bool cpuTimeKnown: !processes.monitor || processes.monitor.daemonVersion >= 9
+
     function cellText(row, key) {
         switch (key) {
+        case "cpuTime": return cpuTimeKnown ? Format.cpuTime(row.cpuTime) : "—"
+        // Negative: under a minute old, when start-up would dominate it.
+        case "avgCpu": return cpuTimeKnown && row.averageCpu >= 0 ? row.averageCpu.toFixed(1) + "%" : "—"
         case "pid": return row.pid
         case "user": return row.user
         case "cpu": return row.cpu.toFixed(1) + "%"
@@ -70,6 +78,8 @@ Item {
     function barFraction(row, key) {
         if (key === "cpu")
             return row.cpu / Math.max(processes.maxCpu, 5)
+        if (key === "avgCpu")
+            return Math.max(0, row.averageCpu) / Math.max(processes.maxAverageCpu, 5)
         if (key === "memory")
             return row.memory / Math.max(processes.maxMemory, 64 * 1024 * 1024)
         // GPU share is already relative to the whole card.
@@ -229,6 +239,8 @@ Item {
             required property bool mine
             required property real gpu
             required property real gpuMemory
+            required property real cpuTime
+            required property real averageCpu
 
             readonly property bool selected: pid === root.selectedPid
 
@@ -300,7 +312,7 @@ Item {
                             height: 26
                             width: (parent.width - 12) * cell.fraction
                             radius: Math.min(Appearance.rounding.verySmall, width / 2)
-                            color: Qt.alpha(cell.modelData === "cpu" ? Appearance.colors.cpu
+                            color: Qt.alpha(cell.modelData === "cpu" || cell.modelData === "avgCpu" ? Appearance.colors.cpu
                                             : cell.modelData === "gpu" ? Appearance.colors.gpu : Appearance.colors.memory, 0.24)
 
                             Behavior on width {

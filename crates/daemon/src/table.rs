@@ -102,6 +102,8 @@ mod tests {
             nice: 0,
             gpu: None,
             gpu_memory: None,
+            cpu_time_ms: 0,
+            children_cpu_time_ms: 0,
         };
         (info, stats)
     }

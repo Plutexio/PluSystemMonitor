@@ -178,6 +178,8 @@ impl ProcessCollector {
             nice: stat.nice,
             gpu: gpu.map(|g| g.usage),
             gpu_memory: gpu.map(|g| g.memory),
+            cpu_time_ms: self.ticks_to_ms(cpu_ticks),
+            children_cpu_time_ms: self.ticks_to_ms(stat.cutime + stat.cstime),
         };
         self.tracked.insert(
             pid,
@@ -189,6 +191,10 @@ impl ProcessCollector {
             },
         );
         Some((info, stats))
+    }
+
+    fn ticks_to_ms(&self, ticks: u64) -> u64 {
+        ticks.saturating_mul(1000) / self.ticks_per_second
     }
 
     fn read_info(&mut self, pid: u32, stat: &Stat, started_ms: u64) -> Option<ProcessInfo> {
@@ -242,6 +248,9 @@ struct Stat {
     ppid: u32,
     utime: u64,
     stime: u64,
+    /// CPU time of exited, waited-for children.
+    cutime: u64,
+    cstime: u64,
     nice: i32,
     threads: u32,
     start_ticks: u64,
@@ -261,6 +270,8 @@ fn parse_stat(stat: &str) -> Option<Stat> {
         ppid: field(4)?.parse().ok()?,
         utime: field(14)?.parse().ok()?,
         stime: field(15)?.parse().ok()?,
+        cutime: field(16)?.parse().ok()?,
+        cstime: field(17)?.parse().ok()?,
         nice: field(19)?.parse().ok()?,
         threads: field(20)?.parse().ok()?,
         start_ticks: field(22)?.parse().ok()?,
@@ -319,12 +330,13 @@ mod tests {
     #[test]
     fn parses_stat_with_awkward_names() {
         let line = "1234 (Web (Content) x) S 1000 1234 1234 0 -1 4194304 147 0 0 0 \
-                    250 50 0 0 20 -5 31 0 987654 9502720 1581 18446744073709551615";
+                    250 50 7 3 20 -5 31 0 987654 9502720 1581 18446744073709551615";
         let stat = parse_stat(line).unwrap();
         assert_eq!(stat.comm, "Web (Content) x");
         assert_eq!(stat.state, 'S');
         assert_eq!(stat.ppid, 1000);
         assert_eq!((stat.utime, stat.stime), (250, 50));
+        assert_eq!((stat.cutime, stat.cstime), (7, 3));
         assert_eq!(stat.nice, -5);
         assert_eq!(stat.threads, 31);
         assert_eq!(stat.start_ticks, 987654);
@@ -412,5 +424,7 @@ mod tests {
         assert!(stats.threads >= 1);
         // Our own I/O counters are always readable.
         assert!(stats.read_rate.is_some());
+        // Starting the test binary alone takes CPU time.
+        assert!(stats.cpu_time_ms > 0);
     }
 }
