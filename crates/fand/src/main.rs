@@ -14,7 +14,8 @@
 //! hello <version>        → ok plusysfand <HELPER_VERSION>
 //! ping                   → ok
 //! list                   → out\t<id>\t<driver>\t<percent|->\t<min percent>\t<rpm sensor|->  …  end
-//! set <id> <percent>     → ok | err <why>
+//! set <id> <percent>     → ok | warn <why> | err <why>   (warn: set, but another
+//!                          program sets the fan too)
 //! auto <id>              → ok | err <why>
 //! release                → ok      (every fan this connection took)
 //! ```
@@ -32,7 +33,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{fs, thread};
 
 use hardware::{Hardware, Original, Output};
@@ -304,6 +305,51 @@ struct Claim {
     original: Original,
     /// The raw value last written.
     last: Option<u32>,
+    /// When another program was last caught setting this fan too.
+    contested: Option<Instant>,
+}
+
+/// How long a fan another program set is reported as such: they rarely
+/// write on every one of our ticks.
+const CONTESTED_FOR: Duration = Duration::from_secs(30);
+
+/// Fan control programs that write hwmon duties themselves, by process name.
+const OTHER_CONTROLLERS: &[&str] = &[
+    "coolercontrold",
+    "fancontrol",
+    "fan2go",
+    "thinkfan",
+    "nbfc_service",
+    "lact",
+];
+
+/// The other fan control programs running, by name.
+fn other_controllers() -> Vec<String> {
+    let Ok(dir) = fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    let mut found: Vec<String> = dir
+        .flatten()
+        .filter_map(|entry| fs::read_to_string(entry.path().join("comm")).ok())
+        .map(|comm| comm.trim().to_owned())
+        .filter(|comm| OTHER_CONTROLLERS.contains(&comm.as_str()))
+        .collect();
+    found.sort();
+    found.dedup();
+    found
+}
+
+fn contested_message() -> String {
+    match other_controllers().as_slice() {
+        [] => "Another program sets this fan too, so it wavers between both speeds. \
+               Stop the other fan control, or leave this fan to it (Auto)."
+            .to_owned(),
+        names => format!(
+            "Another program sets this fan too ({}), so it wavers between both speeds. \
+             Stop it, or leave this fan to it (Auto).",
+            names.join(", ")
+        ),
+    }
 }
 
 struct State {
@@ -328,7 +374,7 @@ impl State {
         let words: Vec<&str> = line.split_whitespace().collect();
         let result = match words.as_slice() {
             ["hello", ..] => return format!("ok plusysfand {HELPER_VERSION}\n"),
-            ["ping"] => Ok(()),
+            ["ping"] => Ok(None),
             ["list"] => {
                 let mut out = self.list().join("\n");
                 out.push_str(if out.is_empty() { "end\n" } else { "\nend\n" });
@@ -341,15 +387,16 @@ impl State {
                 Ok(percent) if (0.0..=100.0).contains(&percent) => self.set(owner, id, percent),
                 _ => Err("the speed must be 0 to 100".to_owned()),
             },
-            ["auto", id] => self.auto(owner, id),
+            ["auto", id] => self.auto(owner, id).map(|()| None),
             ["release"] => {
                 self.release(owner);
-                Ok(())
+                Ok(None)
             }
             _ => Err("unknown command".to_owned()),
         };
         match result {
-            Ok(()) => "ok\n".to_owned(),
+            Ok(None) => "ok\n".to_owned(),
+            Ok(Some(warning)) => format!("warn {}\n", warning.replace('\n', " ")),
             Err(e) => format!("err {}\n", e.replace('\n', " ")),
         }
     }
@@ -388,7 +435,8 @@ impl State {
             .ok_or_else(|| format!("no fan {id}"))
     }
 
-    fn set(&mut self, owner: u64, id: &str, percent: f64) -> Result<(), String> {
+    /// `Ok(Some(why))`: set, but it won't stay as set.
+    fn set(&mut self, owner: u64, id: &str, percent: f64) -> Result<Option<String>, String> {
         let output = self.output(id)?;
         let last = match self.claims.get(id) {
             Some(claim) if claim.owner != owner => {
@@ -404,6 +452,7 @@ impl State {
                         owner,
                         original,
                         last: None,
+                        contested: None,
                     },
                 );
                 // Recorded before the first write, so a crash can't lose it.
@@ -411,11 +460,26 @@ impl State {
                 None
             }
         };
-        let raw = self.hardware.set(&output, percent, last)?;
-        if let Some(claim) = self.claims.get_mut(id) {
-            claim.last = Some(raw);
+        let written = self.hardware.set(&output, percent, last)?;
+        let Some(claim) = self.claims.get_mut(id) else {
+            return Ok(None);
+        };
+        claim.last = Some(written.raw);
+        if written.overwritten {
+            if claim.contested.is_none() {
+                eprintln!("{id}: another program sets this fan too");
+            }
+            claim.contested = Some(Instant::now());
         }
-        Ok(())
+        match claim.contested {
+            Some(at) if at.elapsed() < CONTESTED_FOR => Ok(Some(contested_message())),
+            Some(_) => {
+                eprintln!("{id}: no longer set by another program");
+                claim.contested = None;
+                Ok(None)
+            }
+            None => Ok(None),
+        }
     }
 
     fn auto(&mut self, owner: u64, id: &str) -> Result<(), String> {
@@ -614,6 +678,22 @@ mod tests {
         wait_for(|| read(&helper.root, "pwm1_enable") == "2");
         assert_eq!(read(&helper.root, "pwm1"), "128");
         assert!(!helper.state_file.exists());
+    }
+
+    #[test]
+    fn says_when_another_program_sets_the_fan_too() {
+        let helper = Helper::start("contested", vec![me()], Duration::from_secs(10));
+        let mut conn = helper.connect();
+        assert_eq!(conn.ask("set it8689.pwm1 0"), "ok");
+        assert_eq!(conn.ask("set it8689.pwm1 0"), "ok");
+        // CoolerControl or the like writes its own speed...
+        fs::write(helper.root.join("class/hwmon/hwmon3/pwm1"), "71").unwrap();
+        // ...ours goes back, and the daemon hears why the fan wavers.
+        let answer = conn.ask("set it8689.pwm1 0");
+        assert!(answer.starts_with("warn "), "{answer}");
+        assert_eq!(read(&helper.root, "pwm1"), "0");
+        // Said for a while after, not only on the tick that caught it.
+        assert!(conn.ask("set it8689.pwm1 0").starts_with("warn "));
     }
 
     #[test]

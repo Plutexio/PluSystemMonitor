@@ -267,13 +267,17 @@ impl Helper {
         self.read_line().await
     }
 
-    /// `Ok(Err(why))` is the helper turning a request down; `Err` a lost connection.
-    async fn command(&mut self, line: &str) -> Result<Result<(), String>, String> {
+    /// `Ok(Err(why))` is the helper turning a request down, `Ok(Ok(Some(why)))`
+    /// it doing it with a warning (another program sets the fan too); `Err` a
+    /// lost connection.
+    async fn command(&mut self, line: &str) -> Result<Result<Option<String>, String>, String> {
         let answer = self.ask(line).await?;
-        Ok(match answer.strip_prefix("err ") {
-            Some(why) => Err(why.to_owned()),
-            None if answer == "ok" => Ok(()),
-            None => Err(answer),
+        Ok(if answer == "ok" {
+            Ok(None)
+        } else if let Some(why) = answer.strip_prefix("warn ") {
+            Ok(Some(why.to_owned()))
+        } else {
+            Err(answer.strip_prefix("err ").unwrap_or(&answer).to_owned())
         })
     }
 
@@ -385,8 +389,11 @@ impl Controller {
             memory.missing = 0;
             memory.input = input;
             let percent = match (memory.percent, curve) {
+                // Steps only smooth the way between speeds the fan may run
+                // at: a stopped fan starts at its minimum (a few percent
+                // wouldn't turn it), and a lowered maximum holds at once.
                 (Some(previous), Some(curve)) if wanted != 0.0 => {
-                    step(previous, wanted, curve, elapsed)
+                    step(previous, wanted, curve, elapsed).clamp(fan.min, fan.max)
                 }
                 _ => wanted,
             };
@@ -444,6 +451,8 @@ pub async fn run(shared: Arc<Shared>) {
     let mut taken: HashSet<String> = HashSet::new();
     let mut names: HashMap<String, String> = HashMap::new();
     let mut last_tick = Instant::now();
+    // Fans another program sets too, to log that once rather than every tick.
+    let mut contested: HashSet<String> = HashSet::new();
 
     loop {
         let settings = shared.fans.settings.lock().unwrap().clone();
@@ -505,6 +514,7 @@ pub async fn run(shared: Arc<Shared>) {
 
         let mut states = Vec::with_capacity(decisions.len());
         let mut lost = None;
+        let mut next_contested = HashSet::new();
         for (id, decision, input) in decisions {
             let name = settings.fans[&id]
                 .label
@@ -521,11 +531,18 @@ pub async fn run(shared: Arc<Shared>) {
                     Decision::Auto(_) => format!("auto {id}"),
                 };
                 match h.command(&line).await {
-                    Ok(Ok(())) => {
+                    Ok(Ok(warning)) => {
                         if line.starts_with("set") {
                             taken.insert(id.clone());
                         } else {
                             taken.remove(&id);
+                        }
+                        if let Some(warning) = warning {
+                            if !contested.contains(&id) {
+                                warn!("fan control: {id}: {warning}");
+                            }
+                            next_contested.insert(id.clone());
+                            fan_problem = warning;
                         }
                     }
                     Ok(Err(why)) => fan_problem = why,
@@ -574,6 +591,7 @@ pub async fn run(shared: Arc<Shared>) {
             retry_at = Instant::now() + RETRY;
         }
         *shared.fans.states.lock().unwrap() = states;
+        contested = next_contested;
 
         tokio::select! {
             _ = tokio::time::sleep(interval) => {}
@@ -714,6 +732,56 @@ mod tests {
         assert_eq!(
             speed(&mut c, &settings, &[sample(20.0, None)]),
             Decision::Set(78.0)
+        );
+    }
+
+    #[test]
+    fn starts_from_a_stop_at_the_minimum() {
+        // 40 °C → 20 %, 60 °C → 60 %; stops below 30 %, rises 1 %/s.
+        let curve = Curve {
+            step_up: 1.0,
+            step_down: 1.0,
+            ..cpu_curve()
+        };
+        let fan = FanControl {
+            min: 30.0,
+            allow_stop: true,
+            ..follows("cpu")
+        };
+        let settings = settings(curve, fan);
+        let mut c = Controller::default();
+        assert_eq!(
+            speed(&mut c, &settings, &[sample(40.0, None)]),
+            Decision::Set(0.0)
+        );
+        // Not 3 %, which wouldn't turn it: the minimum, then slowly up.
+        assert_eq!(
+            speed(&mut c, &settings, &[sample(60.0, None)]),
+            Decision::Set(30.0)
+        );
+        assert_eq!(
+            speed(&mut c, &settings, &[sample(60.0, None)]),
+            Decision::Set(33.0)
+        );
+    }
+
+    #[test]
+    fn steps_stay_within_the_limits() {
+        let curve = Curve {
+            step_down: 1.0,
+            ..cpu_curve()
+        };
+        let mut settings = settings(curve, follows("cpu"));
+        let mut c = Controller::default();
+        assert_eq!(
+            speed(&mut c, &settings, &[sample(80.0, None)]),
+            Decision::Set(100.0)
+        );
+        // The maximum lowered: obeyed at once, not 1 %/s from 100.
+        settings.fans.get_mut("chip.pwm1").unwrap().max = 50.0;
+        assert_eq!(
+            speed(&mut c, &settings, &[sample(80.0, None)]),
+            Decision::Set(50.0)
         );
     }
 

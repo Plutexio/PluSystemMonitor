@@ -50,6 +50,19 @@ pub enum Original {
 /// hwmon driver that has the file.
 const MANUAL: &str = "1";
 
+/// How far (raw) a duty may read back from what was written before it counts
+/// as someone else's.
+const READBACK_SLACK: u32 = 2;
+
+/// What [`Hardware::set`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Written {
+    /// The raw value now set.
+    pub raw: u32,
+    /// Another program had set the fan since the last write.
+    pub overwritten: bool,
+}
+
 pub struct Hardware {
     /// `/sys`, or a fake tree in tests.
     sysfs: PathBuf,
@@ -222,8 +235,13 @@ impl Hardware {
 
     /// Sets the fan to `percent`. `last` is the raw value written before, if
     /// any: unchanged values aren't written again, unless the firmware took
-    /// the fan back in the meantime. Returns the raw value now set.
-    pub fn set(&mut self, output: &Output, percent: f64, last: Option<u32>) -> Result<u32, String> {
+    /// the fan back or another program wrote its own speed in the meantime.
+    pub fn set(
+        &mut self,
+        output: &Output,
+        percent: f64,
+        last: Option<u32>,
+    ) -> Result<Written, String> {
         let percent = percent.clamp(output.min_percent as f64, 100.0);
         match &output.target {
             Target::Hwmon { pwm, enable, max } => {
@@ -236,10 +254,19 @@ impl Hardware {
                         taken_back = true;
                     }
                 }
-                if taken_back || last != Some(raw) {
+                // Still manual, yet not what we wrote: someone else writes
+                // too (CoolerControl, fancontrol, ...). Chips that keep fewer
+                // bits read back a little off, hence the slack.
+                let overwritten = !taken_back
+                    && last.is_some_and(|last| {
+                        read_trimmed(pwm)
+                            .and_then(|v| v.parse::<u32>().ok())
+                            .is_some_and(|now| now.abs_diff(last) > READBACK_SLACK)
+                    });
+                if taken_back || overwritten || last != Some(raw) {
                     write(pwm, &raw.to_string())?;
                 }
-                Ok(raw)
+                Ok(Written { raw, overwritten })
             }
             #[cfg(feature = "nvidia")]
             Target::Nvidia { uuid, fan } => {
@@ -255,7 +282,10 @@ impl Hardware {
                         .set_fan_speed(*fan, raw)
                         .map_err(|e| format!("setting the fan speed: {e}"))?;
                 }
-                Ok(raw)
+                Ok(Written {
+                    raw,
+                    overwritten: false,
+                })
             }
             #[cfg(not(feature = "nvidia"))]
             Target::Nvidia { .. } => Err("built without NVIDIA support".to_owned()),
@@ -404,17 +434,26 @@ pub mod tests {
         assert!((hw.percent(fan).unwrap() - 50.2).abs() < 0.1);
 
         let original = hw.original(fan).unwrap();
-        let raw = hw.set(fan, 40.0, None).unwrap();
-        assert_eq!(raw, 102);
+        let set = hw.set(fan, 40.0, None).unwrap();
+        assert_eq!(set, Written { raw: 102, overwritten: false });
         assert_eq!(read(&root, "pwm1_enable"), "1");
         assert_eq!(read(&root, "pwm1"), "102");
 
-        // Unchanged: nothing written. Firmware took it back: written again.
+        // Unchanged: nothing to do.
+        let set = hw.set(fan, 40.0, Some(102)).unwrap();
+        assert_eq!(set, Written { raw: 102, overwritten: false });
+        // Another program wrote its own speed: written again, and said so.
         fs::write(root.join("class/hwmon/hwmon3/pwm1"), "77").unwrap();
-        hw.set(fan, 40.0, Some(raw)).unwrap();
-        assert_eq!(read(&root, "pwm1"), "77");
+        let set = hw.set(fan, 40.0, Some(102)).unwrap();
+        assert_eq!(set, Written { raw: 102, overwritten: true });
+        assert_eq!(read(&root, "pwm1"), "102");
+        // Chips that keep fewer bits read back a little off: not someone else.
+        fs::write(root.join("class/hwmon/hwmon3/pwm1"), "101").unwrap();
+        assert!(!hw.set(fan, 40.0, Some(102)).unwrap().overwritten);
+        // Firmware took it back: written again, but that's no other program.
         fs::write(root.join("class/hwmon/hwmon3/pwm1_enable"), "2").unwrap();
-        hw.set(fan, 40.0, Some(raw)).unwrap();
+        let set = hw.set(fan, 40.0, Some(102)).unwrap();
+        assert_eq!(set, Written { raw: 102, overwritten: false });
         assert_eq!(read(&root, "pwm1"), "102");
         assert_eq!(read(&root, "pwm1_enable"), "1");
 

@@ -28,6 +28,21 @@ Item {
         return first ? first.unit : "celsius"
     }
 
+    /// Whether `id` differs from what the daemon has.
+    function unsaved(id) {
+        if (!store.curvesDirty)
+            return false
+        const now = store.settings.curves.find(c => c.id === id)
+        const saved = store.saved.curves.find(c => c.id === id)
+        return JSON.stringify(now) !== JSON.stringify(saved)
+    }
+
+    /// Keeps the name being typed, then sends every curve change.
+    function save() {
+        nameField.commit()
+        store.saveCurves()
+    }
+
     function sourceName(id) {
         return catalog.find(s => s.id === id)?.name ?? id
     }
@@ -122,12 +137,35 @@ Item {
                                 anchors.verticalCenter: parent.verticalCenter
                                 spacing: 2
 
-                                StyledText {
+                                Row {
                                     width: parent.width
-                                    text: item.modelData.name
-                                    font.weight: Font.DemiBold
-                                    elide: Text.ElideRight
-                                    color: item.chosen ? Appearance.colors.onSecondaryContainer : Appearance.colors.onSurface
+                                    spacing: 6
+
+                                    StyledText {
+                                        id: curveName
+                                        width: Math.min(implicitWidth, parent.width - (unsavedDot.visible ? unsavedDot.width + 6 : 0))
+                                        text: item.modelData.name
+                                        font.weight: Font.DemiBold
+                                        elide: Text.ElideRight
+                                        color: item.chosen ? Appearance.colors.onSecondaryContainer : Appearance.colors.onSurface
+                                    }
+                                    Rectangle {
+                                        id: unsavedDot
+                                        anchors.verticalCenter: curveName.verticalCenter
+                                        width: 8
+                                        height: 8
+                                        radius: 4
+                                        color: Appearance.colors.primary
+                                        visible: root.unsaved(item.modelData.id)
+
+                                        StyledToolTip {
+                                            text: qsTr("Not saved yet")
+                                            visible: dotHover.hovered
+                                        }
+                                        HoverHandler {
+                                            id: dotHover
+                                        }
+                                    }
                                 }
                                 StyledText {
                                     width: parent.width
@@ -193,7 +231,8 @@ Item {
         anchors.rightMargin: Appearance.sizes.pageMargin - 10
         height: parent.height
         visible: root.curve !== null
-        contentHeight: editorColumn.implicitHeight + Appearance.sizes.pageMargin
+        // Room below the last card for the save bar.
+        contentHeight: editorColumn.implicitHeight + Appearance.sizes.pageMargin + saveBar.height + 16
         boundsBehavior: Flickable.StopAtBounds
         clip: true
 
@@ -236,7 +275,9 @@ Item {
                             // Set when another curve is picked: a binding would fight the typing.
                             onCurveIdChanged: text = root.curve ? root.curve.name : ""
                             Component.onCompleted: text = root.curve ? root.curve.name : ""
-                            onEditingFinished: {
+                            onEditingFinished: commit()
+
+                            function commit() {
                                 const name = text.trim()
                                 if (root.curve && name && name !== root.curve.name)
                                     root.store.editCurve(root.curve.id, c => c.name = name)
@@ -508,13 +549,8 @@ Item {
                             stepSize: tuning.stepSize
                             value: tuning.value
                             format: tuning.format
-                            onMoved: save.restart()
-                        }
-                        Timer {
-                            id: save
-                            interval: 200
                             // Seconds are whole; the rest keeps the slider's steps.
-                            onTriggered: root.store.editCurve(root.curve.id, c => c[tuning.key] = tuning.key === "average_secs" ? Math.round(slider.value) : slider.value)
+                            onMoved: root.store.editCurve(root.curve.id, c => c[tuning.key] = tuning.key === "average_secs" ? Math.round(slider.value) : slider.value)
                         }
                     }
 
@@ -554,5 +590,103 @@ Item {
                 }
             }
         }
+    }
+
+    // Save or drop the curve changes: they only reach the fans once saved.
+    Rectangle {
+        id: saveBar
+
+        /// Briefly true after a save went through.
+        property bool justSaved: false
+        readonly property bool wanted: root.store.curvesDirty || root.store.savingCurves || justSaved
+
+        anchors.horizontalCenter: editor.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 16
+        width: barRow.implicitWidth + 32
+        height: 56
+        radius: Appearance.rounding.full
+        color: justSaved && !root.store.curvesDirty ? Appearance.colors.primaryContainer : Appearance.colors.inverseSurface
+        z: 5
+
+        Behavior on color {
+            ElementMoveFastColor {}
+        }
+
+        Connections {
+            target: root.store
+            function onCurvesSaved() {
+                saveBar.justSaved = true
+                savedTimer.restart()
+            }
+        }
+        Timer {
+            id: savedTimer
+            interval: 2200
+            onTriggered: saveBar.justSaved = false
+        }
+
+        Row {
+            id: barRow
+
+            anchors.centerIn: parent
+            spacing: 8
+
+            MaterialSymbol {
+                anchors.verticalCenter: parent.verticalCenter
+                text: saveBar.justSaved && !root.store.curvesDirty ? "check_circle" : "edit_note"
+                iconSize: 22
+                fill: 1
+                color: saveBar.justSaved && !root.store.curvesDirty ? Appearance.colors.onPrimaryContainer : Appearance.colors.inverseOnSurface
+            }
+            StyledText {
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.min(implicitWidth, editor.width - 360)
+                elide: Text.ElideRight
+                rightPadding: 8
+                text: root.store.savingCurves ? qsTr("Saving…")
+                    : root.store.curvesDirty ? qsTr("Not saved: fans follow the saved curves")
+                    : qsTr("Saved: the fans follow it now")
+                color: saveBar.justSaved && !root.store.curvesDirty ? Appearance.colors.onPrimaryContainer : Appearance.colors.inverseOnSurface
+                font.pixelSize: Appearance.fontSize.small
+                font.weight: Font.DemiBold
+            }
+            TextButton {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: root.store.curvesDirty
+                variant: TextButton.Text
+                labelColor: Appearance.colors.inversePrimary
+                symbol: "undo"
+                text: qsTr("Discard")
+                enabled: !root.store.savingCurves
+                onClicked: {
+                    root.store.discardCurves()
+                    nameField.text = root.curve ? root.curve.name : ""
+                    if (!root.curves.some(c => c.id === root.selectedId))
+                        root.selectedId = ""
+                }
+            }
+            TextButton {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: root.store.curvesDirty
+                variant: TextButton.Filled
+                symbol: "save"
+                text: qsTr("Save")
+                enabled: root.store.usable && !root.store.savingCurves
+                tooltip: root.store.usable ? qsTr("Ctrl+S") : qsTr("Not connected to the fan helper")
+                onClicked: root.save()
+            }
+        }
+    }
+
+    Reveal {
+        target: saveBar
+        shown: saveBar.wanted && root.curve !== null
+    }
+
+    Shortcut {
+        sequence: StandardKey.Save
+        enabled: root.visible && root.store.curvesDirty && root.store.usable
+        onActivated: root.save()
     }
 }
