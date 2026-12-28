@@ -27,6 +27,8 @@ const ROLES: &[&str] = &[
     "history",
     "gpu",
     "gpuMemory",
+    "download",
+    "upload",
 ];
 const USER_ROLE: i32 = 0x0100;
 
@@ -160,6 +162,8 @@ impl qobject::AppModel {
             Some("history") => QVariant::from(&QList::from(&row.history)),
             Some("gpu") => QVariant::from(&app.gpu),
             Some("gpuMemory") => QVariant::from(&(app.gpu_memory as f64)),
+            Some("download") => QVariant::from(&(app.network.rx_rate as f64)),
+            Some("upload") => QVariant::from(&(app.network.tx_rate as f64)),
             _ => QVariant::default(),
         }
     }

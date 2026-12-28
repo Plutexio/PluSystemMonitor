@@ -9,7 +9,8 @@
 //! [`ServerMsg::Sample`] at its sampling interval.
 //!
 //! Process data is opt-in: after [`ClientMsg::Subscribe`] with `processes`, the
-//! daemon sends one full [`ProcessUpdate`] and then only the differences.
+//! daemon sends one full [`ProcessUpdate`] and then only the differences. The
+//! same goes for `network` and [`network::NetworkUpdate`].
 //!
 //! # Versions
 //!
@@ -26,6 +27,7 @@
 //! however far apart the two have drifted.
 
 pub mod fans;
+pub mod network;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -34,7 +36,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 /// Bumped with every change to the message types, compatible or not.
-pub const PROTOCOL_VERSION: u32 = 9;
+pub const PROTOCOL_VERSION: u32 = 10;
 
 /// The oldest peer this build still talks to. Raised (to `PROTOCOL_VERSION`)
 /// only by changes older peers can't cope with.
@@ -48,6 +50,9 @@ pub const FANS_SINCE: u32 = 7;
 
 /// The first version whose processes report their CPU time.
 pub const CPU_TIME_SINCE: u32 = 9;
+
+/// The first version that reports network traffic.
+pub const NETWORK_SINCE: u32 = 10;
 
 /// The git commit this was built from (short hash), or "unknown".
 pub const BUILD_COMMIT: &str = env!("PLUSYSMON_COMMIT");
@@ -71,6 +76,9 @@ pub enum ClientMsg {
     /// Replaces the set of optional streams this client wants.
     Subscribe {
         processes: bool,
+        /// Connections and who they belong to (since 10).
+        #[serde(default)]
+        network: bool,
     },
     Signal {
         pid: u32,
@@ -118,6 +126,8 @@ pub enum ServerMsg {
     },
     Sample(Sample),
     Processes(ProcessUpdate),
+    /// Since 10, for subscribers to `network`.
+    Network(network::NetworkUpdate),
     SignalResult {
         pid: u32,
         signal: Signal,
@@ -320,6 +330,9 @@ pub struct Sample {
     /// Seconds since the machine booted (since 8).
     #[serde(default)]
     pub uptime: Option<u64>,
+    /// Network traffic (since 10).
+    #[serde(default)]
+    pub network: Option<network::NetworkSample>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -481,6 +494,10 @@ pub struct ProcessStats {
     /// milliseconds (since 9): what short-lived helpers it keeps spawning cost.
     #[serde(default)]
     pub children_cpu_time_ms: u64,
+    /// TCP traffic, with totals since the daemon first saw it use the network;
+    /// `None` when it hasn't, or the daemon may not tell (since 10).
+    #[serde(default)]
+    pub network: Option<network::Traffic>,
 }
 
 pub fn encode<T: Serialize>(msg: &T) -> Vec<u8> {
@@ -583,6 +600,62 @@ mod tests {
             panic!("wrong variant");
         };
         assert_eq!((version, token.as_str(), oldest, probe), (5, "t", 0, false));
+    }
+
+    /// A daemon from before network monitoring must still take our
+    /// subscriptions, and we those of older frontends.
+    #[test]
+    fn subscriptions_work_across_versions() {
+        #[derive(Serialize, Deserialize)]
+        enum OldClientMsg {
+            Subscribe { processes: bool },
+        }
+        let new = encode(&ClientMsg::Subscribe {
+            processes: true,
+            network: true,
+        });
+        let OldClientMsg::Subscribe { processes } = decode(&new).unwrap();
+        assert!(processes);
+        let old = encode(&OldClientMsg::Subscribe { processes: true });
+        assert!(matches!(
+            decode(&old).unwrap(),
+            ClientMsg::Subscribe {
+                processes: true,
+                network: false
+            }
+        ));
+    }
+
+    #[test]
+    fn network_updates_roundtrip() {
+        use network::*;
+        let info = ConnectionInfo {
+            id: u64::MAX,
+            transport: Transport::Tcp,
+            local: "2001:db8::1".parse().unwrap(),
+            local_port: 50000,
+            remote: "192.0.2.7".parse().unwrap(),
+            remote_port: 443,
+            incoming: false,
+            owner: "desktop:zen".into(),
+            pid: Some(7),
+            process: "zen".into(),
+        };
+        let bytes = encode(&ServerMsg::Network(NetworkUpdate {
+            full: true,
+            added: vec![info.clone()],
+            stats: vec![ConnectionStats {
+                id: u64::MAX,
+                traffic: None,
+                rtt_us: Some(1500),
+            }],
+            ..Default::default()
+        }));
+        let ServerMsg::Network(update) = decode(&bytes).unwrap() else {
+            panic!("wrong variant");
+        };
+        assert_eq!(update.added, [info]);
+        assert_eq!(update.stats[0].rtt_us, Some(1500));
     }
 
     /// Info may gain fields; readers that don't know them must not mind.
@@ -757,6 +830,7 @@ mod tests {
             sensors: vec![],
             fans: vec![],
             uptime: Some(3600),
+            network: None,
         });
         let ServerMsg::Sample(s) = decode::<ServerMsg>(&encode(&msg)).unwrap() else {
             panic!("wrong variant");

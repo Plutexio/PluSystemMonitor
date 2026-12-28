@@ -9,6 +9,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
+use plusysmon_protocol::network::Traffic;
 use plusysmon_protocol::{AppKind, Sample, SensorKind};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -32,6 +33,8 @@ pub enum Unit {
     Amps,
     /// A duration, e.g. uptime.
     Seconds,
+    /// Bytes per second.
+    Rate,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -68,6 +71,8 @@ pub struct Metrics {
     series: HashMap<String, Series>,
     ram_total: u64,
     vram_total: u64,
+    /// The daemon reports network traffic.
+    has_network: bool,
     virtuals: VirtualSensors,
     /// The connected machine's certificate fingerprint, which virtual
     /// sensors are linked by.
@@ -98,6 +103,7 @@ impl Metrics {
     pub fn record(&mut self, sample: &Sample) {
         self.ram_total = sample.mem.total;
         self.vram_total = sample.gpus.iter().map(|g| g.memory_total).sum();
+        self.has_network = sample.network.is_some();
         let mut readings = read(sample);
         let virtual_readings = self.read_virtuals(&readings);
         readings.extend(virtual_readings);
@@ -107,7 +113,10 @@ impl Metrics {
 
     /// Updates the app and current-game sources; call with every process update.
     pub fn record_apps(&mut self, apps: &[App]) {
-        let readings = read_apps(apps, self.ram_total, self.vram_total);
+        let mut readings = read_apps(apps, self.ram_total, self.vram_total);
+        if !self.has_network {
+            readings.retain(|r| r.definition.unit != Unit::Rate);
+        }
         let current = std::mem::take(&mut self.apps);
         self.apps = self.apply(current, readings);
     }
@@ -281,16 +290,18 @@ fn unit_accent(unit: Unit) -> &'static str {
         Unit::Watts => "gpu",
         Unit::Volts => "network",
         Unit::Amps => "swap",
-        Unit::Seconds => "network",
+        Unit::Seconds | Unit::Rate => "network",
     }
 }
 
 /// The per-app metrics: ID suffix and the word used in names.
-const GAME_SOURCES: [(&str, &str); 4] = [
+const GAME_SOURCES: [(&str, &str); 6] = [
     ("cpu", "CPU"),
     ("memory", "memory"),
     ("gpu", "GPU"),
     ("vram", "VRAM"),
+    ("download", "download"),
+    ("upload", "upload"),
 ];
 
 /// "game.gpu" while no game runs: named "Game GPU".
@@ -300,6 +311,8 @@ fn game_placeholder(id: &str) -> Option<Definition> {
     let (unit, accent) = match key {
         "cpu" => (Unit::Percent, "cpu"),
         "gpu" => (Unit::Percent, "gpu"),
+        "download" => (Unit::Rate, "network"),
+        "upload" => (Unit::Rate, "swap"),
         _ => (Unit::Bytes, "memory"),
     };
     Some(Definition {
@@ -312,11 +325,11 @@ fn game_placeholder(id: &str) -> Option<Definition> {
     })
 }
 
-/// Per app: CPU, memory, GPU and VRAM. Plus the same four for the current game
+/// Per app: CPU, memory, GPU, VRAM and traffic. Plus the same for the current game
 /// (the running game using the most GPU), which follow whatever game that is.
 fn read_apps(apps: &[App], ram_total: u64, vram_total: u64) -> Vec<Reading> {
     let mut readings = Vec::new();
-    let mut add_four =
+    let mut add_all =
         |prefix: &str, name: &str, category: &str, app_name: Option<&str>, app: &App| {
             let metrics = [
                 ("cpu", "CPU", Unit::Percent, "cpu", app.cpu, 100.0),
@@ -336,6 +349,22 @@ fn read_apps(apps: &[App], ram_total: u64, vram_total: u64) -> Vec<Reading> {
                     "memory",
                     app.gpu_memory as f64,
                     vram_total as f64,
+                ),
+                (
+                    "download",
+                    "download",
+                    Unit::Rate,
+                    "network",
+                    app.network.rx_rate as f64,
+                    0.0,
+                ),
+                (
+                    "upload",
+                    "upload",
+                    Unit::Rate,
+                    "swap",
+                    app.network.tx_rate as f64,
+                    0.0,
                 ),
             ];
             for (key, what, unit, accent, value, max) in metrics {
@@ -360,7 +389,7 @@ fn read_apps(apps: &[App], ram_total: u64, vram_total: u64) -> Vec<Reading> {
         .max_by(|a, b| a.gpu.total_cmp(&b.gpu).then(a.cpu.total_cmp(&b.cpu)));
     if let Some(game) = game {
         // The name changes with the game, so the widget title does too.
-        add_four("game", &game.info.name, "Current game", None, game);
+        add_all("game", &game.info.name, "Current game", None, game);
     }
 
     let mut sorted: Vec<&App> = apps.iter().collect();
@@ -371,7 +400,7 @@ fn read_apps(apps: &[App], ram_total: u64, vram_total: u64) -> Vec<Reading> {
             AppKind::App => format!("Apps · {}", app.info.name),
         };
         let prefix = format!("app.{}", app.info.id);
-        add_four(
+        add_all(
             &prefix,
             &app.info.name,
             &category,
@@ -490,6 +519,35 @@ fn read(sample: &Sample) -> Vec<Reading> {
             mem.swap_used as f64,
             mem.swap_total as f64,
         );
+    }
+
+    if let Some(network) = &sample.network {
+        let category = "Network";
+        let mut add_both = |prefix: &str, name: &str, traffic: &Traffic| {
+            let both = [
+                ("download", "network", traffic.rx_rate),
+                ("upload", "swap", traffic.tx_rate),
+            ];
+            for (key, accent, rate) in both {
+                add(
+                    format!("{prefix}.{key}"),
+                    format!("{name} {key}"),
+                    category,
+                    Unit::Rate,
+                    accent,
+                    rate as f64,
+                    0.0,
+                );
+            }
+        };
+        add_both("network", "Network", &network.traffic);
+        // With just one interface, that's the same again.
+        if network.interfaces.len() > 1 {
+            for interface in &network.interfaces {
+                let prefix = format!("network.{}", interface.name);
+                add_both(&prefix, &interface.name, &interface.traffic);
+            }
+        }
     }
 
     for (i, gpu) in sample.gpus.iter().enumerate() {
@@ -652,6 +710,21 @@ pub fn value_of(sample: &Sample, id: &str) -> Option<f64> {
                 _ => None,
             }
         }
+        "network" => {
+            let network = sample.network.as_ref()?;
+            let (traffic, key) = match rest.rsplit_once('.') {
+                Some((name, key)) => {
+                    let interface = network.interfaces.iter().find(|i| i.name == name)?;
+                    (&interface.traffic, key)
+                }
+                None => (&network.traffic, rest),
+            };
+            match key {
+                "download" => Some(traffic.rx_rate as f64),
+                "upload" => Some(traffic.tx_rate as f64),
+                _ => None,
+            }
+        }
         "sensor" => sample.sensors.iter().find(|s| s.id == rest).map(|s| s.value),
         "fan" => sample.fans.iter().find(|f| f.id == rest).map(|f| f.percent),
         "system" => match rest {
@@ -714,6 +787,7 @@ mod tests {
             sensors: vec![],
             fans: vec![],
             uptime: Some(90_061),
+            network: None,
         }
     }
 
@@ -743,7 +817,9 @@ mod tests {
                 "game.cpu",
                 "game.memory",
                 "game.gpu",
-                "game.vram"
+                "game.vram",
+                "game.download",
+                "game.upload"
             ]
         );
         assert_eq!(catalog[6]["name"], "RTX 5070 Ti temperature");
@@ -806,6 +882,10 @@ mod tests {
             gpu,
             gpu_memory: 4,
             cpu_time_ms: 0,
+            network: Traffic {
+                rx_rate: 700,
+                ..Default::default()
+            },
             pids: vec![1],
         }
     }
@@ -854,7 +934,17 @@ mod tests {
             .filter(|d| d["category"] == "Current game")
             .map(|d| d["name"].as_str().unwrap())
             .collect();
-        assert_eq!(game, ["Game CPU", "Game memory", "Game GPU", "Game VRAM"]);
+        assert_eq!(
+            game,
+            [
+                "Game CPU",
+                "Game memory",
+                "Game GPU",
+                "Game VRAM",
+                "Game download",
+                "Game upload"
+            ]
+        );
         assert_eq!(get(&metrics, "game.vram")["available"], false);
     }
 
@@ -967,6 +1057,54 @@ mod tests {
         assert_eq!(get(&metrics, "sensor.nvme0.temp1")["max"], 95.0);
     }
 
+    fn network() -> plusysmon_protocol::network::NetworkSample {
+        use plusysmon_protocol::network::{InterfaceSample, NetworkSample};
+        let interface = |name: &str, rx_rate| InterfaceSample {
+            name: name.into(),
+            traffic: Traffic {
+                rx_rate,
+                tx_rate: 5,
+                ..Default::default()
+            },
+        };
+        NetworkSample {
+            traffic: Traffic {
+                rx_rate: 300,
+                tx_rate: 10,
+                ..Default::default()
+            },
+            // VLANs have a dot in their name.
+            interfaces: vec![interface("eth0", 100), interface("eth0.7", 200)],
+        }
+    }
+
+    #[test]
+    fn offers_network_sources() {
+        let games = [app("steam:2", "Big Game", AppKind::Game, 20.0, 90.0)];
+        let mut metrics = Metrics::default();
+        // A daemon from before network monitoring: nothing, rather than zero.
+        metrics.record(&sample(10.0, 2000));
+        metrics.record_apps(&games);
+        assert!(metrics.get("network.download").is_none());
+        assert_eq!(get(&metrics, "game.download")["available"], false);
+
+        let mut with_network = sample(10.0, 2000);
+        with_network.network = Some(network());
+        metrics.record(&with_network);
+        metrics.record_apps(&games);
+        let download = get(&metrics, "network.download");
+        assert_eq!(download["value"], 300.0);
+        assert_eq!(download["max"], 300.0);
+        assert_eq!(download["unit"], "rate");
+        assert_eq!(get(&metrics, "network.eth0.7.download")["value"], 200.0);
+        assert_eq!(get(&metrics, "app.steam:2.download")["value"], 700.0);
+        assert_eq!(get(&metrics, "game.upload")["name"], "Big Game upload");
+
+        with_network.network.as_mut().unwrap().interfaces.truncate(1);
+        metrics.record(&with_network);
+        assert_eq!(get(&metrics, "network.eth0.download")["available"], false);
+    }
+
     /// Fan control reads single values; they must be the ones widgets show.
     #[test]
     fn single_values_match_the_catalog() {
@@ -976,6 +1114,7 @@ mod tests {
         full.cpu.frequency_peak = Some(5200.0);
         full.cpu.power = Some(88.0);
         full.mem.swap_total = 8;
+        full.network = Some(network());
         full.gpus[0].fan = Some(44.0);
         full.sensors = vec![plusysmon_protocol::SensorReading {
             id: "nvme0.temp1".into(),

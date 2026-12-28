@@ -224,7 +224,7 @@ impl Hub {
             if machine.processes_wanted.is_none() {
                 let _ = machine
                     .commands
-                    .send(Command::Subscribe { processes: true });
+                    .send(Command::Subscribe { processes: true, network: false });
             }
             machine.processes_wanted = Some(Instant::now());
         }
@@ -355,7 +355,7 @@ impl Hub {
                 machine.processes_wanted = None;
                 let _ = machine
                     .commands
-                    .send(Command::Subscribe { processes: false });
+                    .send(Command::Subscribe { processes: false, network: false });
                 machine.processes.clear();
                 machine.metrics.record_apps(&[]);
             }
@@ -431,7 +431,7 @@ impl Machine {
                 );
             }
             Event::SignalResult { .. } | Event::Asset { .. } | Event::SensorSettings { .. }
-            | Event::Fans { .. } => {}
+            | Event::Fans { .. } | Event::Network(_) => {}
         }
     }
 

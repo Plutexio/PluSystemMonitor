@@ -22,6 +22,8 @@ Rectangle {
 
     readonly property var info: details ? details.info : null
     readonly property var stats: details ? details.stats : null
+    /// TCP traffic seen; null for processes that never had any.
+    readonly property var traffic: stats?.network ?? null
     readonly property bool paused: stats !== null && stats.state === "T"
     // Daemons before protocol 9 don't report CPU time.
     readonly property bool cpuTimeKnown: monitor.daemonVersion >= 9
@@ -162,6 +164,28 @@ Rectangle {
             Stat {
                 label: "Disk Write"
                 value: root.stats ? (root.stats.write_rate === null ? "Not permitted" : Format.rate(root.stats.write_rate) || "0 B/s") : ""
+            }
+            Stat {
+                visible: root.traffic !== null
+                label: "Download"
+                value: root.traffic ? Format.speed(root.traffic.rx_rate) : ""
+                valueColor: Appearance.colors.network
+            }
+            Stat {
+                visible: root.traffic !== null
+                label: "Upload"
+                value: root.traffic ? Format.speed(root.traffic.tx_rate) : ""
+                valueColor: Appearance.colors.swap
+            }
+            Stat {
+                visible: root.traffic !== null
+                label: "Received"
+                value: root.traffic ? Format.bytes(root.traffic.rx_total) : ""
+            }
+            Stat {
+                visible: root.traffic !== null
+                label: "Sent"
+                value: root.traffic ? Format.bytes(root.traffic.tx_total) : ""
             }
             Stat {
                 label: "State"

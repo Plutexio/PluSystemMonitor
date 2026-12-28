@@ -14,6 +14,8 @@ Window {
     property int page: prefs.page ?? 0
     /// Whether the daemon should send processes now.
     property bool processesWanted: false
+    /// Whether it should send connections.
+    property bool networkWanted: false
     /// Where messages show; the app's sheet holds it.
     property Snackbar snackbar: null
     readonly property bool maximized: visibility === Window.Maximized || visibility === Window.FullScreen
@@ -146,6 +148,7 @@ Window {
     Monitor {
         id: monitor
         processesEnabled: window.processesWanted
+        networkEnabled: window.networkWanted
     }
 
     // What the other machines are up to: reachable or not, their versions

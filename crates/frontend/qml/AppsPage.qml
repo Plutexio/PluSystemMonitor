@@ -15,7 +15,9 @@ Item {
 
     signal settingsEdited(var settings)
 
-    readonly property var sortKeys: ["name", "cpu", "memory", "gpu"]
+    /// Too narrow for the sort buttons' names.
+    readonly property bool compact: width < 760
+    readonly property var sortKeys: ["name", "cpu", "memory", "gpu", "network"]
 
     AppModel {
         id: apps
@@ -43,6 +45,9 @@ Item {
 
             SearchField {
                 id: search
+                Layout.fillWidth: true
+                Layout.minimumWidth: 100
+                Layout.maximumWidth: 300
                 Layout.preferredWidth: 300
                 placeholder: qsTr("Search apps")
             }
@@ -50,26 +55,26 @@ Item {
             SegmentedControl {
                 currentIndex: Math.max(0, root.sortKeys.indexOf(apps.sortKey))
                 segments: [
-                    Segment { text: qsTr("Name"); symbol: "sort_by_alpha" },
-                    Segment { text: qsTr("CPU"); symbol: "memory" },
-                    Segment { text: qsTr("Memory"); symbol: "memory_alt" },
-                    Segment { text: qsTr("GPU"); symbol: "developer_board" }
+                    Segment { text: root.compact ? "" : qsTr("Name"); symbol: "sort_by_alpha"; tooltip: root.compact ? qsTr("Name") : "" },
+                    Segment { text: root.compact ? "" : qsTr("CPU"); symbol: "memory"; tooltip: root.compact ? qsTr("CPU") : "" },
+                    Segment { text: root.compact ? "" : qsTr("Memory"); symbol: "memory_alt"; tooltip: root.compact ? qsTr("Memory") : "" },
+                    Segment { text: root.compact ? "" : qsTr("GPU"); symbol: "developer_board"; tooltip: root.compact ? qsTr("GPU") : "" },
+                    Segment { text: root.compact ? "" : qsTr("Network"); symbol: "swap_vert"; tooltip: root.compact ? qsTr("Network") : "" }
                 ]
                 onActivated: index => root.settingsEdited(Object.assign({}, root.settings, { sort: root.sortKeys[index] }))
             }
 
-            Item {
-                Layout.fillWidth: true
-            }
-
             StyledText {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                Layout.preferredWidth: 1
+                horizontalAlignment: Text.AlignRight
                 text: apps.count + (apps.count === 1 ? " app" : " apps") + " · "
                       + apps.backgroundCount + " background processes"
                 color: Appearance.colors.onSurfaceVariant
                 font.pixelSize: Appearance.fontSize.smallie
                 tabularNumbers: true
                 elide: Text.ElideRight
-                Layout.maximumWidth: 280
             }
         }
 

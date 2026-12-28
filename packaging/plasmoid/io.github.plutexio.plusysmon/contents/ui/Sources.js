@@ -42,6 +42,7 @@ function metric(value, unit) {
     case "rpm": return Math.round(value) + " RPM"
     case "amps": return value.toFixed(2) + " A"
     case "seconds": return duration(value)
+    case "rate": return bytes(value) + "/s"
     }
     return value.toFixed(1)
 }
@@ -51,7 +52,8 @@ function brief(value, unit) {
     switch (unit) {
     case "percent": return value.toFixed(value < 10 ? 1 : 0) + "%"
     case "celsius": return Math.round(value) + "°"
-    case "bytes": return bytes(value).replace("iB", "").replace(" ", "")
+    case "bytes":
+    case "rate": return bytes(value).replace("iB", "").replace(" ", "")
     case "megahertz": return value >= 1000 ? (value / 1000).toFixed(1) + "G" : Math.round(value) + "M"
     case "rpm": return Math.round(value) + ""
     case "seconds": return duration(value).replace("min", "m").replace(/ /g, "")
@@ -132,6 +134,8 @@ function icon(source) {
         return "speedometer"
     if (unit === "seconds")
         return "chronometer"
+    if (unit === "rate")
+        return "network-connect"
     if (id.indexOf("game.") === 0)
         return "input-gaming"
     if (id.indexOf("app.") === 0)

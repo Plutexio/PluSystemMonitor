@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use plusysmon_protocol::AppInfo;
+use plusysmon_protocol::network::Traffic;
 
 use crate::processes::ProcessTable;
 
@@ -17,6 +18,8 @@ pub struct App {
     pub gpu_memory: u64,
     /// CPU time its current processes have used, in milliseconds.
     pub cpu_time_ms: u64,
+    /// TCP traffic of its current processes.
+    pub network: Traffic,
     /// Sorted, so the details list is stable.
     pub pids: Vec<u32>,
 }
@@ -42,6 +45,7 @@ pub fn group(table: &ProcessTable) -> (Vec<App>, usize) {
             gpu: 0.0,
             gpu_memory: 0,
             cpu_time_ms: 0,
+            network: Traffic::default(),
             pids: Vec::new(),
         });
         let stats = &process.stats;
@@ -52,6 +56,12 @@ pub fn group(table: &ProcessTable) -> (Vec<App>, usize) {
         app.gpu = (app.gpu + stats.gpu.unwrap_or(0.0) as f64).min(100.0);
         app.gpu_memory += stats.gpu_memory.unwrap_or(0);
         app.cpu_time_ms += stats.cpu_time_ms;
+        if let Some(traffic) = &stats.network {
+            app.network.rx_rate += traffic.rx_rate;
+            app.network.tx_rate += traffic.tx_rate;
+            app.network.rx_total += traffic.rx_total;
+            app.network.tx_total += traffic.tx_total;
+        }
         app.pids.push(process.info.pid);
     }
     let apps = apps
@@ -64,7 +74,7 @@ pub fn group(table: &ProcessTable) -> (Vec<App>, usize) {
     (apps, background)
 }
 
-/// `sort` is name, cpu, memory or gpu; numbers sort biggest first.
+/// `sort` is name, cpu, memory, gpu or network; numbers sort biggest first.
 pub fn select(mut apps: Vec<App>, sort: &str, filter: &str) -> Vec<App> {
     let filter = filter.trim().to_lowercase();
     if !filter.is_empty() {
@@ -76,6 +86,10 @@ pub fn select(mut apps: Vec<App>, sort: &str, filter: &str) -> Vec<App> {
             "cpu" => b.cpu.total_cmp(&a.cpu).then_with(by_name),
             "memory" => b.memory.cmp(&a.memory).then_with(by_name),
             "gpu" => b.gpu.total_cmp(&a.gpu).then_with(by_name),
+            "network" => {
+                let rate = |app: &App| app.network.rx_rate + app.network.tx_rate;
+                rate(b).cmp(&rate(a)).then_with(by_name)
+            }
             _ => by_name(),
         }
         .then_with(|| a.info.id.cmp(&b.info.id))
@@ -125,6 +139,12 @@ mod tests {
                 gpu_memory: (cpu > 10.0).then_some(1 << 30),
                 cpu_time_ms: 0,
                 children_cpu_time_ms: 0,
+                network: (pid <= 2).then_some(Traffic {
+                    rx_rate: 1000,
+                    tx_rate: 10,
+                    rx_total: 5000,
+                    tx_total: 50,
+                }),
             },
         )
     }
@@ -160,6 +180,8 @@ mod tests {
         assert_eq!(zen.read_rate, 20);
         assert_eq!(zen.pids, [1, 2]);
         assert_eq!(zen.gpu, 0.0);
+        assert_eq!(zen.network.rx_rate, 2000);
+        assert_eq!(zen.network.tx_total, 100);
         let game = apps.iter().find(|a| a.info.id == "steam:42").unwrap();
         assert_eq!(game.gpu, 80.0);
         assert_eq!(game.gpu_memory, 1 << 30);
@@ -180,6 +202,10 @@ mod tests {
         assert_eq!(
             names(select(apps.clone(), "gpu", "")),
             ["A Game", "Zen Browser"]
+        );
+        assert_eq!(
+            names(select(apps.clone(), "network", "")),
+            ["Zen Browser", "A Game"]
         );
         assert_eq!(names(select(apps, "name", "zen")), ["Zen Browser"]);
     }

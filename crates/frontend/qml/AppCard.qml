@@ -20,6 +20,8 @@ Item {
     required property list<real> history
     required property real gpu
     required property real gpuMemory
+    required property real download
+    required property real upload
 
     property bool selected: false
     property int interval: 1000
@@ -216,6 +218,16 @@ Item {
                     anchors.bottomMargin: 2
                     text: Format.bytes(card.memory)
                     color: Appearance.colors.memory
+                    font.weight: Font.DemiBold
+                    tabularNumbers: true
+                }
+                StyledText {
+                    anchors.bottom: parent.bottom
+                    anchors.bottomMargin: 2
+                    // Like the GPU's: a keep-alive isn't worth a number.
+                    visible: card.download + card.upload >= 10240
+                    text: (card.download >= card.upload ? "↓ " : "↑ ") + Format.speed(Math.max(card.download, card.upload))
+                    color: card.download >= card.upload ? Appearance.colors.network : Appearance.colors.swap
                     font.weight: Font.DemiBold
                     tabularNumbers: true
                 }

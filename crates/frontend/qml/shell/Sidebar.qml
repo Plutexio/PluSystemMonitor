@@ -31,7 +31,8 @@ Item {
     property var pages: [
         { name: qsTr("Overview"), symbol: "dashboard", shape: "cookie9" },
         { name: qsTr("Apps"), symbol: "apps", shape: "flower" },
-        { name: qsTr("Processes"), symbol: "view_list", shape: "clover4" }
+        { name: qsTr("Processes"), symbol: "view_list", shape: "clover4" },
+        { name: qsTr("Network"), symbol: "public", shape: "cookie7" }
     ]
 
     // The window's top edge moves it, here as on the top bar.

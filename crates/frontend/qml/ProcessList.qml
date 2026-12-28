@@ -30,11 +30,15 @@ Item {
         gpuMemory: { title: "GPU Memory", width: 116, align: Text.AlignRight, sort: "gpuMemory" },
         read: { title: "Disk Read", width: 108, align: Text.AlignRight, sort: "read" },
         write: { title: "Disk Write", width: 108, align: Text.AlignRight, sort: "write" },
+        download: { title: "Download", width: 108, align: Text.AlignRight, sort: "download" },
+        upload: { title: "Upload", width: 108, align: Text.AlignRight, sort: "upload" },
+        received: { title: "Received", width: 104, align: Text.AlignRight, sort: "received" },
+        sent: { title: "Sent", width: 104, align: Text.AlignRight, sort: "sent" },
         threads: { title: "Threads", width: 82, align: Text.AlignRight, sort: "threads" },
         state: { title: "State", width: 116, align: Text.AlignLeft, sort: "state" },
         nice: { title: "Nice", width: 64, align: Text.AlignRight, sort: "nice" }
     })
-    readonly property var allColumns: ["pid", "user", "cpu", "cpuTime", "avgCpu", "memory", "gpu", "gpuMemory", "read", "write", "threads", "state", "nice"]
+    readonly property var allColumns: ["pid", "user", "cpu", "cpuTime", "avgCpu", "memory", "gpu", "gpuMemory", "read", "write", "download", "upload", "received", "sent", "threads", "state", "nice"]
 
     readonly property real sidePadding: 16
     readonly property real minNameWidth: 200
@@ -66,6 +70,10 @@ Item {
         case "gpuMemory": return row.gpuMemory < 0 ? "" : Format.bytes(row.gpuMemory)
         case "read": return Format.rate(row.readRate)
         case "write": return Format.rate(row.writeRate)
+        case "download": return Format.rate(row.download)
+        case "upload": return Format.rate(row.upload)
+        case "received": return row.received < 0 ? "—" : row.received > 0 ? Format.bytes(row.received) : ""
+        case "sent": return row.sent < 0 ? "—" : row.sent > 0 ? Format.bytes(row.sent) : ""
         case "threads": return row.threads
         case "state": return Format.processState(row.state)
         case "nice": return row.nice
@@ -82,6 +90,10 @@ Item {
             return Math.max(0, row.averageCpu) / Math.max(processes.maxAverageCpu, 5)
         if (key === "memory")
             return row.memory / Math.max(processes.maxMemory, 64 * 1024 * 1024)
+        if (key === "download")
+            return Math.max(0, row.download) / Math.max(processes.maxDownload, 64 * 1024)
+        if (key === "upload")
+            return Math.max(0, row.upload) / Math.max(processes.maxUpload, 64 * 1024)
         // GPU share is already relative to the whole card.
         if (key === "gpu")
             return Math.max(0, row.gpu) / 100
@@ -241,6 +253,10 @@ Item {
             required property real gpuMemory
             required property real cpuTime
             required property real averageCpu
+            required property real download
+            required property real upload
+            required property real received
+            required property real sent
 
             readonly property bool selected: pid === root.selectedPid
 
@@ -313,7 +329,9 @@ Item {
                             width: (parent.width - 12) * cell.fraction
                             radius: Math.min(Appearance.rounding.verySmall, width / 2)
                             color: Qt.alpha(cell.modelData === "cpu" || cell.modelData === "avgCpu" ? Appearance.colors.cpu
-                                            : cell.modelData === "gpu" ? Appearance.colors.gpu : Appearance.colors.memory, 0.24)
+                                            : cell.modelData === "gpu" ? Appearance.colors.gpu
+                                            : cell.modelData === "download" ? Appearance.colors.network
+                                            : cell.modelData === "upload" ? Appearance.colors.swap : Appearance.colors.memory, 0.24)
 
                             Behavior on width {
                                 enabled: !Appearance.performanceMode

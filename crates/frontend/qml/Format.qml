@@ -13,7 +13,17 @@ QtObject {
         return value.toFixed(i >= 3 ? 1 : 0) + " " + units[i]
     }
 
-    // Disk rates: negative means "not readable", zero is left blank to cut noise.
+    // A network rate where there's room for a zero.
+    function speed(value) {
+        return bytes(Math.max(0, value)) + "/s"
+    }
+
+    // Milliseconds: "0.4 ms", "23 ms".
+    function latency(ms) {
+        return ms.toFixed(ms < 10 ? 1 : 0) + " ms"
+    }
+
+    // Disk and network rates in lists: negative means "not readable", zero is left blank to cut noise.
     function rate(value) {
         if (value < 0)
             return "—"
@@ -32,6 +42,7 @@ QtObject {
         case "rpm": return Math.round(value) + " RPM"
         case "amps": return value.toFixed(2) + " A"
         case "seconds": return duration(value * 1000)
+        case "rate": return speed(value)
         }
         return value.toFixed(1)
     }

@@ -5,10 +5,12 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::time::Instant;
 
-use plusysmon_protocol::{AppInfo, ProcessInfo, ProcessStats};
+use plusysmon_protocol::network::OwnerKind;
+use plusysmon_protocol::{AppInfo, AppKind, ProcessInfo, ProcessStats};
 
 use super::apps::{self, Apps, Assets};
 use super::gpu::GpuUse;
+use super::network::Identity;
 use super::steam;
 use super::users::Users;
 
@@ -101,6 +103,60 @@ impl ProcessCollector {
         (processes, new_apps)
     }
 
+    /// What one process is and the app it belongs to, whether or not the
+    /// table is being sampled. `None` when it's gone.
+    pub fn identify(&mut self, pid: u32) -> Option<Identity> {
+        let (name, app) = match self.tracked.get(&pid) {
+            Some(tracked) => (tracked.info.name.clone(), tracked.info.app.clone()),
+            None => self.look_up(pid)?,
+        };
+        Some(match app.as_deref().and_then(|id| self.apps.info(id)) {
+            Some(app) => Identity {
+                process: name,
+                key: app.id.clone(),
+                name: app.name.clone(),
+                kind: match app.kind {
+                    AppKind::App => OwnerKind::App,
+                    AppKind::Game => OwnerKind::Game,
+                },
+                icon: app.icon.clone(),
+            },
+            None => Identity {
+                key: format!("process:{name}"),
+                name: name.clone(),
+                process: name,
+                kind: OwnerKind::Process,
+                icon: None,
+            },
+        })
+    }
+
+    /// A process' name and app, straight from /proc.
+    fn look_up(&mut self, pid: u32) -> Option<(String, Option<String>)> {
+        let stat = parse_stat(&fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)?;
+        let args = read_args(pid);
+        let name = display_name(&stat.comm, args.first().map(String::as_str));
+        let mut parents =
+            HashMap::from([(pid, (stat.ppid, steam::launch_app_id(&args.join(" "))))]);
+        let mut parent = stat.ppid;
+        while parent > 1 && !parents.contains_key(&parent) {
+            let Some(stat) = fs::read_to_string(format!("/proc/{parent}/stat"))
+                .ok()
+                .and_then(|stat| parse_stat(&stat))
+            else {
+                break;
+            };
+            let game = steam::launch_app_id(&read_args(parent).join(" "));
+            parents.insert(parent, (stat.ppid, game));
+            parent = stat.ppid;
+        }
+        let app = match steam_game(pid, &parents) {
+            Some(game) => Some(self.apps.for_game(game)),
+            None => read_unit(pid).and_then(|unit| self.apps.for_unit(&unit)),
+        };
+        Some((name, app))
+    }
+
     /// Assigns new processes to apps. Runs after the whole table is read, since a
     /// game's reaper can be just as new as the game itself.
     fn classify(&mut self, processes: &mut [(ProcessInfo, ProcessStats)]) {
@@ -180,6 +236,7 @@ impl ProcessCollector {
             gpu_memory: gpu.map(|g| g.memory),
             cpu_time_ms: self.ticks_to_ms(cpu_ticks),
             children_cpu_time_ms: self.ticks_to_ms(stat.cutime + stat.cstime),
+            network: None,
         };
         self.tracked.insert(
             pid,
@@ -199,16 +256,8 @@ impl ProcessCollector {
 
     fn read_info(&mut self, pid: u32, stat: &Stat, started_ms: u64) -> Option<ProcessInfo> {
         let uid = fs::metadata(format!("/proc/{pid}")).ok()?.uid();
-        let unit = fs::read_to_string(format!("/proc/{pid}/cgroup"))
-            .ok()
-            .and_then(|cgroup| apps::app_unit(&cgroup));
-        self.unclassified.insert(pid, unit);
-        let cmdline = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
-        let args: Vec<String> = cmdline
-            .split(|&b| b == 0)
-            .filter(|arg| !arg.is_empty())
-            .map(|arg| String::from_utf8_lossy(arg).into_owned())
-            .collect();
+        self.unclassified.insert(pid, read_unit(pid));
+        let args = read_args(pid);
         Some(ProcessInfo {
             pid,
             ppid: stat.ppid,
@@ -222,6 +271,22 @@ impl ProcessCollector {
             app: None,
         })
     }
+}
+
+/// A process' command line; empty for kernel threads and zombies.
+fn read_args(pid: u32) -> Vec<String> {
+    fs::read(format!("/proc/{pid}/cmdline"))
+        .unwrap_or_default()
+        .split(|&b| b == 0)
+        .filter(|arg| !arg.is_empty())
+        .map(|arg| String::from_utf8_lossy(arg).into_owned())
+        .collect()
+}
+
+/// The app unit a process runs in, if any.
+fn read_unit(pid: u32) -> Option<String> {
+    let cgroup = fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
+    apps::app_unit(&cgroup)
 }
 
 /// The Steam game a process belongs to: the app ID of the nearest
@@ -409,6 +474,17 @@ mod tests {
         {
             println!("{key} -> {}", path.display());
         }
+    }
+
+    #[test]
+    fn identifies_alike_with_and_without_a_table() {
+        let mut collector = ProcessCollector::new(Assets::default());
+        let me = std::process::id();
+        let alone = collector.identify(me).unwrap();
+        assert!(!alone.process.is_empty());
+        collector.sample(0, &HashMap::new());
+        assert_eq!(collector.identify(me), Some(alone));
+        assert_eq!(collector.identify(u32::MAX), None);
     }
 
     #[test]

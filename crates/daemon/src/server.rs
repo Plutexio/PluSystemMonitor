@@ -1,12 +1,12 @@
 use std::collections::VecDeque;
 use std::io::ErrorKind;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use futures_util::{SinkExt, StreamExt};
+use plusysmon_protocol::network::NetworkUpdate;
 use plusysmon_protocol::{
     self as proto, ClientMsg, DaemonInfo, INFO_SINCE, OLDEST_COMPATIBLE, PROTOCOL_VERSION,
     ProcessUpdate, Sample, SensorReading, SensorSettings, ServerMsg, Signal,
@@ -21,7 +21,7 @@ use tokio_tungstenite::tungstenite::error::{Error as WsError, ProtocolError};
 use tracing::{info, warn};
 
 use crate::collect::Assets;
-use crate::table::ProcessTable;
+use crate::table::{Feed, NetworkTable, ProcessTable, Subscription};
 use crate::token;
 use crate::update::{UpdateEvent, Updater};
 
@@ -36,13 +36,12 @@ pub struct Shared {
     pub uid: u32,
     /// Holding this lock while pushing *and* broadcasting a sample (and while
     /// subscribing *and* snapshotting) guarantees new clients see every sample
-    /// exactly once. `processes` works the same way.
+    /// exactly once.
     pub history: Mutex<VecDeque<Sample>>,
     pub samples: broadcast::Sender<Sample>,
-    pub processes: Mutex<ProcessTable>,
-    pub process_updates: broadcast::Sender<Arc<ProcessUpdate>>,
-    /// The sampler only walks /proc while this is non-zero.
-    pub process_subscribers: AtomicUsize,
+    /// The sampler only walks /proc while this is followed.
+    pub processes: Feed<ProcessTable>,
+    pub network: Feed<NetworkTable>,
     /// Files clients may fetch, registered while describing apps.
     pub assets: Assets,
     pub sensor_settings: Mutex<SensorSettings>,
@@ -162,7 +161,8 @@ async fn handle(
         info!(%peer, version, oldest, "incompatible client connected; it may only update");
     }
 
-    let mut processes: Option<ProcessSubscription> = None;
+    let mut processes: Option<Subscription<ProcessUpdate>> = None;
+    let mut network: Option<Subscription<NetworkUpdate>> = None;
     loop {
         tokio::select! {
             sample = recv_or_wait(&mut samples) => match sample {
@@ -171,13 +171,22 @@ async fn handle(
                 Err(RecvError::Lagged(_)) => continue,
                 Err(RecvError::Closed) => return Ok(()),
             },
-            update = recv_processes(&mut processes) => match update {
+            update = next_update(&mut processes) => match update {
                 Ok(update) => send(&mut ws, &ServerMsg::Processes((*update).clone())).await?,
                 // Deltas can't be skipped; start over from a fresh snapshot.
                 Err(RecvError::Lagged(_)) => {
-                    let (subscription, snapshot) = ProcessSubscription::start(&shared);
+                    let (subscription, snapshot) = shared.processes.subscribe();
                     processes = Some(subscription);
                     send(&mut ws, &ServerMsg::Processes(snapshot)).await?;
+                }
+                Err(RecvError::Closed) => return Ok(()),
+            },
+            update = next_update(&mut network) => match update {
+                Ok(update) => send(&mut ws, &ServerMsg::Network((*update).clone())).await?,
+                Err(RecvError::Lagged(_)) => {
+                    let (subscription, snapshot) = shared.network.subscribe();
+                    network = Some(subscription);
+                    send(&mut ws, &ServerMsg::Network(snapshot)).await?;
                 }
                 Err(RecvError::Closed) => return Ok(()),
             },
@@ -231,13 +240,20 @@ async fn handle(
                     // The rest needs a client that speaks our language.
                     _ if !streaming => {}
                     ClientMsg::CheckUpdates | ClientMsg::Update => {}
-                    ClientMsg::Subscribe { processes: wanted } => {
-                        if wanted && processes.is_none() {
-                            let (subscription, snapshot) = ProcessSubscription::start(&shared);
+                    ClientMsg::Subscribe { processes: want_processes, network: want_network } => {
+                        if want_processes && processes.is_none() {
+                            let (subscription, snapshot) = shared.processes.subscribe();
                             processes = Some(subscription);
                             send(&mut ws, &ServerMsg::Processes(snapshot)).await?;
-                        } else if !wanted {
+                        } else if !want_processes {
                             processes = None;
+                        }
+                        if want_network && network.is_none() {
+                            let (subscription, snapshot) = shared.network.subscribe();
+                            network = Some(subscription);
+                            send(&mut ws, &ServerMsg::Network(snapshot)).await?;
+                        } else if !want_network {
+                            network = None;
                         }
                     }
                     ClientMsg::Asset { key } => {
@@ -350,36 +366,7 @@ async fn recv_or_wait<T: Clone>(
     }
 }
 
-/// A client's place in the process stream. Dropping it (unsubscribe or
-/// disconnect, however that happens) releases its claim on the sampler.
-struct ProcessSubscription {
-    shared: Arc<Shared>,
-    updates: broadcast::Receiver<Arc<ProcessUpdate>>,
-}
-
-impl ProcessSubscription {
-    fn start(shared: &Arc<Shared>) -> (Self, ProcessUpdate) {
-        shared.process_subscribers.fetch_add(1, Ordering::Relaxed);
-        let table = shared.processes.lock().unwrap();
-        let subscription = Self {
-            shared: shared.clone(),
-            updates: shared.process_updates.subscribe(),
-        };
-        (subscription, table.snapshot())
-    }
-}
-
-impl Drop for ProcessSubscription {
-    fn drop(&mut self) {
-        self.shared
-            .process_subscribers
-            .fetch_sub(1, Ordering::Relaxed);
-    }
-}
-
-async fn recv_processes(
-    subscription: &mut Option<ProcessSubscription>,
-) -> Result<Arc<ProcessUpdate>, RecvError> {
+async fn next_update<U>(subscription: &mut Option<Subscription<U>>) -> Result<Arc<U>, RecvError> {
     match subscription {
         Some(subscription) => subscription.updates.recv().await,
         None => std::future::pending().await,

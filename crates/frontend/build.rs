@@ -54,6 +54,7 @@ fn shaders() -> QResource {
     fs::create_dir_all(&out).expect("creating the shader folder");
     let mut sources = Vec::new();
     files_under(Path::new("qml/shaders"), "frag", &mut sources);
+    files_under(Path::new("qml/shaders"), "vert", &mut sources);
     let qsb = qsb();
     let mut resource = QResource::new().prefix("/shaders");
     for source in sources {
@@ -97,6 +98,6 @@ fn main() {
     CxxQtBuilder::new_qml_module(module)
         .qrc_resources(QResources::new().resource(QResource::new().files(scripts)).resource(shaders()))
         .qt_module("Quick")
-        .files(["src/monitor.rs", "src/config.rs", "src/fleet.rs", "src/graphics.rs"])
+        .files(["src/monitor.rs", "src/config.rs", "src/fleet.rs", "src/geography.rs", "src/graphics.rs"])
         .build();
 }

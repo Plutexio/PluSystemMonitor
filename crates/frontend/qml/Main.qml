@@ -9,16 +9,19 @@ AppWindow {
     id: window
 
     property bool editing: false
+    readonly property NetworkPage networkPage: networkLoader.item as NetworkPage
 
     readonly property var pageInfo: [
         { title: qsTr("Overview"), key: "overview" },
         { title: qsTr("Apps"), key: "apps" },
-        { title: qsTr("Processes"), key: "processes" }
+        { title: qsTr("Processes"), key: "processes" },
+        { title: qsTr("Network"), key: "network" }
     ]
 
     appName: "PluSystemMonitor"
     // Apps are built from processes too, as are app and game widget sources.
-    processesWanted: window.page !== 0 || dashboard.usesProcesses
+    processesWanted: window.page === 1 || window.page === 2 || dashboard.usesProcesses
+    networkWanted: window.page === 3
     snackbar: messages
 
     onPageChanged: editing = false
@@ -27,6 +30,17 @@ AppWindow {
             sensorsDialog.tab = 1
         if (name === "sensors" || name === "virtual")
             sensorsDialog.open()
+        if (window.networkPage) {
+            const [what, key] = [name.split(":")[0], name.slice(name.indexOf(":") + 1)]
+            if (what === "map")
+                window.networkPage.openMapSettings()
+            else if (what === "traffic")
+                window.networkPage.zoomToTraffic()
+            else if (what === "owner")
+                window.networkPage.select(key, "")
+            else if (what === "place")
+                window.networkPage.select("", key)
+        }
     }
 
     Sidebar {
@@ -137,6 +151,34 @@ AppWindow {
                     NumberAnimation { duration: Appearance.duration(220) }
                 }
             }
+
+            // Made on the first visit: the map is a lot to have for nothing.
+            Loader {
+                id: networkLoader
+
+                property bool visited: false
+                readonly property bool shown: window.page === 3
+                onShownChanged: if (shown) visited = true
+                Component.onCompleted: if (shown) visited = true
+
+                anchors.fill: parent
+                anchors.topMargin: Appearance.sizes.topBarHeight
+                active: visited
+                visible: opacity > 0
+                opacity: shown ? 1 : 0
+
+                sourceComponent: NetworkPage {
+                    monitor: window.monitor
+                    settings: window.prefs.network ?? {}
+                    active: networkLoader.shown
+                    onSettingsEdited: settings => window.setPref("network", settings)
+                    onFailed: message => messages.show(message)
+                }
+
+                Behavior on opacity {
+                    NumberAnimation { duration: Appearance.duration(220) }
+                }
+            }
         }
 
         TopBar {
@@ -179,7 +221,7 @@ AppWindow {
         }
     }
 
-    // The inspector: what's picked on the Apps or Processes page. It
+    // The inspector: what's picked on the page beside it. It
     // opens on a spring, so the page beside it gives a little too, and
     // stays shut while the page would be left narrower than 404 px.
     Item {
@@ -187,6 +229,8 @@ AppWindow {
 
         readonly property bool wanted: (window.page === 1 && appsPage.selectedId !== "")
                                        || (window.page === 2 && processesPage.selectedPid >= 0)
+                                       || (window.page === 3 && window.networkPage !== null
+                                           && (window.networkPage.selectedOwner !== "" || window.networkPage.selectedPlace !== ""))
         readonly property bool roomy: window.frame.width - sheet.x - Appearance.sizes.sideSheetWidth - 2 * window.gutter >= 404
         property real openness: wanted && roomy ? 1 : 0
 
@@ -220,6 +264,19 @@ AppWindow {
             pid: processesPage.selectedPid
             onCloseRequested: processesPage.selectedPid = -1
             onPidRequested: pid => processesPage.selectedPid = pid
+        }
+
+        NetworkDetails {
+            anchors.fill: parent
+            visible: window.page === 3
+            monitor: window.monitor
+            owner: window.networkPage?.selectedOwner ?? ""
+            place: window.networkPage?.selectedPlace ?? ""
+            onCloseRequested: window.networkPage.select("", "")
+            onProcessRequested: pid => {
+                processesPage.selectedPid = pid
+                window.page = 2
+            }
         }
     }
 

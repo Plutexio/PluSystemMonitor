@@ -4,6 +4,7 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
+use plusysmon_protocol::network::Traffic;
 use plusysmon_protocol::{AppInfo, ProcessInfo, ProcessStats, ProcessUpdate};
 
 #[derive(Debug, Clone)]
@@ -73,6 +74,7 @@ impl ProcessTable {
                 gpu_memory: None,
                 cpu_time_ms: 0,
                 children_cpu_time_ms: 0,
+                network: None,
             };
             self.processes.insert(info.pid, Process { info, stats });
         }
@@ -117,7 +119,7 @@ impl ProcessTable {
 
 pub struct Query<'a> {
     /// One of name, pid, user, cpu, memory, read, write, threads, state, nice,
-    /// gpu, gpuMemory, cpuTime, avgCpu.
+    /// gpu, gpuMemory, cpuTime, avgCpu, download, upload, received, sent.
     pub sort: &'a str,
     pub descending: bool,
     /// Matched case-insensitively against name, command and user, or as a PID prefix.
@@ -165,6 +167,8 @@ fn matches(process: &Process, filter: &str) -> bool {
 
 fn compare(a: &Process, b: &Process, key: &str) -> Ordering {
     let rate = |r: Option<u64>| r.map_or(-1, |r| r as i64);
+    // Not on the network at all sorts below idle.
+    let traffic = |p: &Process, value: fn(&Traffic) -> u64| p.stats.network.as_ref().map(value);
     match key {
         "name" => a.info.name.to_lowercase().cmp(&b.info.name.to_lowercase()),
         "user" => a.info.user.cmp(&b.info.user),
@@ -181,6 +185,10 @@ fn compare(a: &Process, b: &Process, key: &str) -> Ordering {
             .unwrap_or(-1.0)
             .total_cmp(&b.stats.gpu.unwrap_or(-1.0)),
         "gpuMemory" => a.stats.gpu_memory.cmp(&b.stats.gpu_memory),
+        "download" => traffic(a, |t| t.rx_rate).cmp(&traffic(b, |t| t.rx_rate)),
+        "upload" => traffic(a, |t| t.tx_rate).cmp(&traffic(b, |t| t.tx_rate)),
+        "received" => traffic(a, |t| t.rx_total).cmp(&traffic(b, |t| t.rx_total)),
+        "sent" => traffic(a, |t| t.tx_total).cmp(&traffic(b, |t| t.tx_total)),
         "cpuTime" => a.stats.cpu_time_ms.cmp(&b.stats.cpu_time_ms),
         _ => Ordering::Equal,
     }
@@ -215,6 +223,7 @@ mod tests {
             gpu_memory: None,
             cpu_time_ms: 0,
             children_cpu_time_ms: 0,
+            network: None,
         };
         (info, stats)
     }
@@ -304,6 +313,22 @@ mod tests {
         // Too young to judge sorts below idle.
         assert_eq!(pids(&select(&table, &query("avgCpu", true))), [10, 12, 14, 11]);
         assert_eq!(pids(&select(&table, &query("cpuTime", true))), [12, 10, 11, 14]);
+    }
+
+    #[test]
+    fn sorts_by_traffic() {
+        let mut table = table();
+        table.processes.get_mut(&12).unwrap().stats.network = Some(Traffic {
+            rx_rate: 5,
+            ..Default::default()
+        });
+        table.processes.get_mut(&14).unwrap().stats.network = Some(Traffic {
+            tx_total: 9,
+            ..Default::default()
+        });
+        let rows = |key| pids(&select(&table, &query(key, true)));
+        assert_eq!(rows("download"), [12, 14, 10, 11]);
+        assert_eq!(rows("sent"), [14, 12, 10, 11]);
     }
 
     #[test]

@@ -12,9 +12,8 @@ mod widgets;
 use std::collections::VecDeque;
 use std::io::IsTerminal;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use plusysmon_protocol::{DEFAULT_PORT, SensorSettings};
@@ -39,6 +38,11 @@ Options:
                          ask you to compare when first connecting, and exit
   --version              Print the protocol version and build, and exit
   -h, --help             Print this help";
+
+/// How often traffic is counted while nobody looks, so that totals are there
+/// when somebody does. Connections report their final counts by themselves,
+/// so this only has to be often enough to see whose they are.
+const NETWORK_IDLE: Duration = Duration::from_secs(5);
 
 struct Args {
     listen: SocketAddr,
@@ -132,10 +136,9 @@ fn main() -> Result<()> {
         uid: unsafe { libc::getuid() },
         history: Mutex::new(VecDeque::with_capacity(capacity)),
         samples: broadcast::channel(16).0,
-        processes: Mutex::default(),
+        processes: table::Feed::default(),
+        network: table::Feed::default(),
         assets: collect::Assets::default(),
-        process_updates: broadcast::channel(16).0,
-        process_subscribers: AtomicUsize::new(0),
         sensor_settings: Mutex::new(sensor_settings),
         raw_sensors: Mutex::default(),
         updater: update::Updater::new(args.no_updates),
@@ -188,6 +191,8 @@ async fn sample_loop(shared: Arc<server::Shared>, capacity: usize, interval_ms: 
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // The first tick fires immediately, before there is a delta to measure.
     ticker.tick().await;
+    let mut network_sampled: Option<Instant> = None;
+    let mut network_published = false;
 
     loop {
         ticker.tick().await;
@@ -213,17 +218,39 @@ async fn sample_loop(shared: Arc<server::Shared>, capacity: usize, interval_ms: 
         let _ = shared.samples.send(sample);
         drop(history);
 
+        // Before the processes, which are sent with their traffic.
+        let network_followed = shared.network.is_followed();
+        if network_followed
+            || shared.processes.is_followed()
+            || network_sampled.is_none_or(|last| last.elapsed() >= NETWORK_IDLE)
+        {
+            collector.sample_network();
+            network_sampled = Some(Instant::now());
+        }
+        if network_followed {
+            let state = collector.network();
+            shared.network.publish(|table| {
+                if table.location.is_none() {
+                    table.location = collect::location();
+                }
+                Some(table.update(state))
+            });
+            network_published = true;
+        } else if network_published {
+            shared.network.clear();
+            network_published = false;
+        }
+
         // Walking /proc costs a few milliseconds, so only do it while someone looks.
-        if shared.process_subscribers.load(Ordering::Relaxed) > 0 {
+        if shared.processes.is_followed() {
             let (current, new_apps) = collector.sample_processes();
-            let mut processes = shared.processes.lock().unwrap();
-            let update = processes.update(current, new_apps);
-            if !table::is_empty(&update) {
-                let _ = shared.process_updates.send(Arc::new(update));
-            }
+            shared.processes.publish(|table| {
+                let update = table.update(current, new_apps);
+                (!table::is_empty(&update)).then_some(update)
+            });
         } else if collector.processes_active() {
             collector.reset_processes();
-            shared.processes.lock().unwrap().clear();
+            shared.processes.clear();
         }
     }
 }

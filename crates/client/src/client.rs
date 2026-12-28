@@ -9,6 +9,7 @@ use plusysmon_protocol::{
     self as proto, ClientMsg, DEFAULT_PORT, DaemonInfo, OLDEST_COMPATIBLE, PROTOCOL_VERSION,
     ProcessUpdate, Sample, SensorReading, SensorSettings, ServerMsg, Signal,
     fans::{FanOutput, FanSettings, FanStatus},
+    network::NetworkUpdate,
 };
 use tokio::net::TcpStream;
 use tokio::sync::Notify;
@@ -48,6 +49,7 @@ pub enum Event {
     },
     Sample(Sample),
     Processes(ProcessUpdate),
+    Network(NetworkUpdate),
     SignalResult {
         pid: u32,
         signal: Signal,
@@ -87,7 +89,9 @@ pub enum Event {
 /// Requests from the UI. They survive reconnects: subscriptions are re-sent
 /// to every new session.
 pub enum Command {
-    Subscribe { processes: bool },
+    /// `network` only does something for daemons from version 10
+    /// ([`proto::NETWORK_SINCE`]).
+    Subscribe { processes: bool, network: bool },
     Signal { pid: u32, signal: Signal },
     Asset { key: String },
     GetSensorSettings,
@@ -133,6 +137,22 @@ pub fn spawn(
     });
 }
 
+/// The optional streams to ask every new session for.
+#[derive(Default)]
+struct Wanted {
+    processes: bool,
+    network: bool,
+}
+
+impl Wanted {
+    fn message(&self) -> ClientMsg {
+        ClientMsg::Subscribe {
+            processes: self.processes,
+            network: self.network,
+        }
+    }
+}
+
 async fn run(
     address: &str,
     token: &str,
@@ -140,7 +160,7 @@ async fn run(
     on_event: &mut impl FnMut(Event) -> bool,
 ) {
     let authority = authority(address);
-    let mut want_processes = false;
+    let mut wanted = Wanted::default();
     let mut version = PROTOCOL_VERSION;
     loop {
         if !on_event(Event::Connecting(format!("wss://{authority}"))) {
@@ -151,7 +171,7 @@ async fn run(
             token,
             version,
             commands,
-            &mut want_processes,
+            &mut wanted,
             on_event,
         )
         .await
@@ -316,7 +336,7 @@ async fn session(
     token: &str,
     version: u32,
     commands: &mut UnboundedReceiver<Command>,
-    want_processes: &mut bool,
+    wanted: &mut Wanted,
     on_event: &mut impl FnMut(Event) -> bool,
 ) -> Result<End> {
     let mut link = match open(authority).await {
@@ -333,8 +353,8 @@ async fn session(
         Err(OpenError::Unreachable(e) | OpenError::Failed(e)) => return Err(e),
     };
     link.hello(token, version, false).await?;
-    if *want_processes {
-        link.send(&ClientMsg::Subscribe { processes: true }).await?;
+    if wanted.processes || wanted.network {
+        link.send(&wanted.message()).await?;
     }
 
     let mut info: Option<DaemonInfo> = None;
@@ -348,9 +368,9 @@ async fn session(
             }
             command = commands.recv() => {
                 let msg = match command {
-                    Some(Command::Subscribe { processes }) => {
-                        *want_processes = processes;
-                        ClientMsg::Subscribe { processes }
+                    Some(Command::Subscribe { processes, network }) => {
+                        *wanted = Wanted { processes, network };
+                        wanted.message()
                     }
                     Some(Command::Signal { pid, signal }) => ClientMsg::Signal { pid, signal },
                     Some(Command::Asset { key }) => ClientMsg::Asset { key },
@@ -399,6 +419,7 @@ async fn session(
             }
             ServerMsg::Sample(sample) => Event::Sample(sample),
             ServerMsg::Processes(update) => Event::Processes(update),
+            ServerMsg::Network(update) => Event::Network(update),
             ServerMsg::SignalResult { pid, signal, error } => {
                 Event::SignalResult { pid, signal, error }
             }

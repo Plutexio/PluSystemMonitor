@@ -3,9 +3,13 @@ mod cpu;
 mod desktop;
 mod gpu;
 mod icons;
+mod interfaces;
+mod location;
 mod mem;
+mod network;
 mod process;
 mod sensors;
+mod sockdiag;
 mod steam;
 mod users;
 
@@ -20,6 +24,7 @@ pub fn device_name(driver: &str) -> String {
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
+use plusysmon_protocol::network::{ConnectionInfo, ConnectionStats, Location, Owner};
 use plusysmon_protocol::{AppInfo, ProcessInfo, ProcessStats, Sample};
 
 pub struct Collector {
@@ -27,6 +32,8 @@ pub struct Collector {
     gpu: gpu::GpuCollector,
     sensors: sensors::Sensors,
     processes: process::ProcessCollector,
+    interfaces: interfaces::Interfaces,
+    network: network::NetworkCollector,
 }
 
 impl Collector {
@@ -36,6 +43,8 @@ impl Collector {
             gpu: gpu::GpuCollector::new(),
             sensors: sensors::Sensors::new(),
             processes: process::ProcessCollector::new(assets),
+            interfaces: interfaces::Interfaces::default(),
+            network: network::NetworkCollector::new(),
         })
     }
 
@@ -59,13 +68,35 @@ impl Collector {
             sensors,
             fans: Vec::new(),
             uptime: uptime(),
+            network: self.interfaces.sample(),
         })
     }
 
     /// Call right after [`Self::sample`], whose CPU totals it divides by.
     pub fn sample_processes(&mut self) -> (Vec<(ProcessInfo, ProcessStats)>, Vec<AppInfo>) {
         let gpu = self.gpu.processes();
-        self.processes.sample(self.cpu.elapsed_ticks(), &gpu)
+        let (mut processes, apps) = self.processes.sample(self.cpu.elapsed_ticks(), &gpu);
+        for (info, stats) in &mut processes {
+            stats.network = self.network.process(info.pid);
+        }
+        (processes, apps)
+    }
+
+    /// Counts what every app sent and received since the previous call.
+    pub fn sample_network(&mut self) {
+        let processes = &mut self.processes;
+        self.network.sample(|pid| processes.identify(pid));
+    }
+
+    /// As of the last [`Self::sample_network`].
+    pub fn network(&self) -> NetworkState {
+        NetworkState {
+            connections: self.network.connections(),
+            owners: self.network.owners().cloned().collect(),
+            since_ms: self.network.since_ms(),
+            unlisted: self.network.unlisted() as u32,
+            problem: self.network.problem().to_owned(),
+        }
     }
 
     pub fn processes_active(&self) -> bool {
@@ -75,6 +106,20 @@ impl Collector {
     pub fn reset_processes(&mut self) {
         self.processes.reset();
     }
+}
+
+/// Everything clients are told about the network.
+pub struct NetworkState {
+    pub connections: Vec<(ConnectionInfo, ConnectionStats)>,
+    pub owners: Vec<Owner>,
+    pub since_ms: u64,
+    pub unlisted: u32,
+    pub problem: String,
+}
+
+/// Roughly where this machine is.
+pub fn location() -> Option<Location> {
+    location::find()
 }
 
 /// Whole seconds since boot, from /proc/uptime ("12345.67 98765.43").

@@ -54,7 +54,36 @@ pub mod qobject {
         /// JSON array of the fans the daemon controls, as of the latest
         /// sample: `[{ id, name, percent, input, problem }]`.
         #[qproperty(QString, fan_states, cxx_name = "fanStates")]
+        /// Set while something shows connections; the daemon only sends them then.
+        #[qproperty(bool, network_enabled, cxx_name = "networkEnabled")]
+        /// Why there are none to show, or "".
+        #[qproperty(QString, network_problem, cxx_name = "networkProblem")]
         type Monitor = super::MonitorRust;
+
+        /// JSON for the network map (see `NetworkTable::map`), of one
+        /// owner's connections or, with "", all.
+        #[qinvokable]
+        fn network_map(&self, owner: &QString) -> QString;
+
+        /// JSON for the network inspector (see `NetworkTable::details`), or
+        /// "" when there's nothing left to show.
+        #[qinvokable]
+        fn network_details(&self, owner: &QString, place: &QString) -> QString;
+
+        /// JSON: `{ connections, countries, sinceMs, unlisted, received, sent }`.
+        #[qinvokable]
+        fn network_summary(&self) -> QString;
+
+        /// Where this machine is, in degrees, instead of what its time zone says.
+        #[qinvokable]
+        fn set_home(self: Pin<&mut Self>, latitude: f64, longitude: f64);
+
+        #[qinvokable]
+        fn unset_home(self: Pin<&mut Self>);
+
+        /// Looks up where every address is again; call on `Geography.placesChanged`.
+        #[qinvokable]
+        fn relocate_network(self: Pin<&mut Self>);
 
         /// Asks for the machine's fan control; `fansReceived` answers.
         /// Returns false when its daemon is too old to know of it.
@@ -128,6 +157,9 @@ pub mod qobject {
         fn processes_updated(self: Pin<&mut Self>);
 
         #[qsignal]
+        fn network_updated(self: Pin<&mut Self>);
+
+        #[qsignal]
         fn action_failed(self: Pin<&mut Self>, message: &QString);
 
         /// An icon or artwork finished downloading.
@@ -165,6 +197,8 @@ pub mod qobject {
         #[qproperty(f64, max_cpu, cxx_name = "maxCpu")]
         #[qproperty(f64, max_memory, cxx_name = "maxMemory")]
         #[qproperty(f64, max_average_cpu, cxx_name = "maxAverageCpu")]
+        #[qproperty(f64, max_download, cxx_name = "maxDownload")]
+        #[qproperty(f64, max_upload, cxx_name = "maxUpload")]
         type ProcessModel = super::ProcessModelRust;
 
         /// Rebuilds the rows from the monitor's table; call on `processesUpdated`.
@@ -244,7 +278,7 @@ pub mod qobject {
         #[qml_element]
         /// Must outlive the model; in QML both live in the same window.
         #[qproperty(*mut Monitor, monitor)]
-        /// name, cpu or memory.
+        /// name, cpu, memory, gpu or network.
         #[qproperty(QString, sort_key, cxx_name = "sortKey")]
         #[qproperty(QString, filter)]
         #[qproperty(i32, count)]
@@ -317,9 +351,95 @@ pub mod qobject {
         #[inherit]
         fn index(self: &AppModel, row: i32, column: i32, parent: &QModelIndex) -> QModelIndex;
     }
+
+    extern "RustQt" {
+        #[qobject]
+        #[base = QAbstractListModel]
+        #[qml_element]
+        /// Must outlive the model; in QML both live in the same window.
+        #[qproperty(*mut Monitor, monitor)]
+        /// Rows are connections rather than whom they belong to.
+        #[qproperty(bool, connections)]
+        /// See `network::Query`.
+        #[qproperty(QString, sort_key, cxx_name = "sortKey")]
+        #[qproperty(bool, descending)]
+        #[qproperty(QString, filter)]
+        /// Only this owner's, or only what leads to this place.
+        #[qproperty(QString, owner)]
+        #[qproperty(QString, place)]
+        /// Off, it stays as it is: for when nobody sees it.
+        #[qproperty(bool, active)]
+        #[qproperty(i32, count)]
+        /// Largest rates among the rows, for scaling in-cell bars.
+        #[qproperty(f64, max_download, cxx_name = "maxDownload")]
+        #[qproperty(f64, max_upload, cxx_name = "maxUpload")]
+        type NetworkModel = super::NetworkModelRust;
+
+        /// Rebuilds the rows; call on `networkUpdated` and `assetsChanged`.
+        #[qinvokable]
+        fn refresh(self: Pin<&mut NetworkModel>);
+
+        #[qinvokable]
+        #[cxx_override]
+        fn data(self: &NetworkModel, index: &QModelIndex, role: i32) -> QVariant;
+
+        #[qinvokable]
+        #[cxx_override]
+        #[cxx_name = "roleNames"]
+        fn role_names(self: &NetworkModel) -> QHash_i32_QByteArray;
+
+        #[qinvokable]
+        #[cxx_override]
+        #[cxx_name = "rowCount"]
+        fn row_count(self: &NetworkModel, parent: &QModelIndex) -> i32;
+    }
+
+    impl cxx_qt::Initialize for NetworkModel {}
+
+    unsafe extern "RustQt" {
+        #[inherit]
+        #[qsignal]
+        #[cxx_name = "dataChanged"]
+        fn data_changed(
+            self: Pin<&mut NetworkModel>,
+            top_left: &QModelIndex,
+            bottom_right: &QModelIndex,
+            roles: &QVector_i32,
+        );
+
+        #[inherit]
+        #[cxx_name = "beginInsertRows"]
+        unsafe fn begin_insert_rows(
+            self: Pin<&mut NetworkModel>,
+            parent: &QModelIndex,
+            first: i32,
+            last: i32,
+        );
+
+        #[inherit]
+        #[cxx_name = "endInsertRows"]
+        unsafe fn end_insert_rows(self: Pin<&mut NetworkModel>);
+
+        #[inherit]
+        #[cxx_name = "beginRemoveRows"]
+        unsafe fn begin_remove_rows(
+            self: Pin<&mut NetworkModel>,
+            parent: &QModelIndex,
+            first: i32,
+            last: i32,
+        );
+
+        #[inherit]
+        #[cxx_name = "endRemoveRows"]
+        unsafe fn end_remove_rows(self: Pin<&mut NetworkModel>);
+
+        #[inherit]
+        fn index(self: &NetworkModel, row: i32, column: i32, parent: &QModelIndex) -> QModelIndex;
+    }
 }
 
 pub use crate::app_model::AppModelRust;
+pub use crate::network_model::NetworkModelRust;
 
 use std::pin::Pin;
 use std::sync::Arc;
@@ -329,6 +449,7 @@ use cxx_qt_lib::{
     QByteArray, QHash, QHashPair_i32_QByteArray, QList, QModelIndex, QString, QVariant, QVector,
 };
 use plusysmon_protocol::fans::FanSettings;
+use plusysmon_protocol::network::Traffic;
 use plusysmon_protocol::{AppKind, Sample, Signal};
 use serde_json::json;
 use tokio::sync::Notify;
@@ -337,7 +458,9 @@ use tokio::sync::mpsc::{self, UnboundedSender};
 use crate::apps;
 use crate::assets::AssetCache;
 use crate::client::{self, Command, Event};
+use crate::geo;
 use crate::metrics::Metrics;
+use crate::network::NetworkTable;
 use crate::processes::{self, Process, ProcessTable, Query};
 use crate::tls;
 use crate::virtual_sensors::VirtualSensors;
@@ -359,6 +482,8 @@ pub struct MonitorRust {
     incompatible: bool,
     daemon_fans: bool,
     fan_states: QString,
+    network_enabled: bool,
+    network_problem: QString,
 
     /// What was asked for last, to connect again once a certificate is trusted.
     address: QString,
@@ -369,6 +494,7 @@ pub struct MonitorRust {
     commands: Option<UnboundedSender<Command>>,
     metrics: Metrics,
     processes: ProcessTable,
+    network: NetworkTable,
     assets: AssetCache,
 }
 
@@ -391,6 +517,8 @@ impl Default for MonitorRust {
             incompatible: false,
             daemon_fans: false,
             fan_states: QString::from("[]"),
+            network_enabled: false,
+            network_problem: QString::default(),
             address: QString::default(),
             token: QString::default(),
             generation: 0,
@@ -398,6 +526,7 @@ impl Default for MonitorRust {
             commands: None,
             metrics: Metrics::default(),
             processes: ProcessTable::default(),
+            network: NetworkTable::default(),
             assets: AssetCache::default(),
         }
     }
@@ -412,12 +541,12 @@ impl Drop for MonitorRust {
 }
 
 impl cxx_qt::Initialize for qobject::Monitor {
-    fn initialize(self: Pin<&mut Self>) {
-        self.on_processes_enabled_changed(|monitor| {
-            let processes = *monitor.processes_enabled();
-            monitor.command(Command::Subscribe { processes });
-        })
-        .release();
+    fn initialize(mut self: Pin<&mut Self>) {
+        self.as_mut()
+            .on_processes_enabled_changed(|monitor| monitor.subscribe())
+            .release();
+        self.on_network_enabled_changed(|monitor| monitor.subscribe())
+            .release();
     }
 }
 
@@ -435,15 +564,13 @@ impl qobject::Monitor {
 
         let stop = Arc::new(Notify::new());
         let (commands, command_rx) = mpsc::unbounded_channel();
-        if *self.processes_enabled() {
-            let _ = commands.send(Command::Subscribe { processes: true });
-        }
         let generation = {
             let mut rust = self.as_mut().rust_mut();
             rust.stop = Some(stop.clone());
             rust.commands = Some(commands);
             rust.generation
         };
+        self.subscribe();
         let qt_thread = self.qt_thread();
         client::spawn(address, token, stop, command_rx, move |event| {
             qt_thread
@@ -465,7 +592,7 @@ impl qobject::Monitor {
             rust.commands = None;
             rust.generation += 1;
         }
-        self.as_mut().clear_processes();
+        self.as_mut().clear_tables();
         self.as_mut().set_disconnected();
         self.set_status(QString::from("Not connected"));
     }
@@ -613,6 +740,7 @@ impl qobject::Monitor {
             "gpu": app.gpu,
             "gpuMemory": app.gpu_memory,
             "cpuTimeMs": app.cpu_time_ms,
+            "network": app.network,
             "processes": processes.iter().map(|p| json!({
                 "pid": p.info.pid,
                 "name": p.info.name,
@@ -656,6 +784,53 @@ impl qobject::Monitor {
         QString::from(&details.to_string())
     }
 
+    pub(crate) fn network(&self) -> &NetworkTable {
+        &self.rust().network
+    }
+
+    pub fn network_map(&self, owner: &QString) -> QString {
+        QString::from(&self.network().map(&owner.to_string()).to_string())
+    }
+
+    pub fn network_details(&self, owner: &QString, place: &QString) -> QString {
+        let details = self
+            .network()
+            .details(&owner.to_string(), &place.to_string());
+        let Some(mut details) = details else {
+            return QString::default();
+        };
+        details["icon"] = self.asset_url(details["icon"].as_str()).into();
+        QString::from(&details.to_string())
+    }
+
+    pub fn network_summary(&self) -> QString {
+        QString::from(&self.network().summary().to_string())
+    }
+
+    pub fn set_home(mut self: Pin<&mut Self>, latitude: f64, longitude: f64) {
+        let home = Some((latitude, longitude));
+        self.as_mut().rust_mut().network.set_home(home);
+        self.network_updated();
+    }
+
+    pub fn unset_home(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_mut().network.set_home(None);
+        self.network_updated();
+    }
+
+    pub fn relocate_network(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_mut().network.relocate(geo::shared());
+        self.network_updated();
+    }
+
+    /// Asks for the streams that are wanted now.
+    fn subscribe(&self) {
+        self.command(Command::Subscribe {
+            processes: *self.processes_enabled(),
+            network: *self.network_enabled(),
+        });
+    }
+
     fn command(&self, command: Command) {
         if let Some(commands) = &self.rust().commands {
             // Err only means the connection thread is gone; the UI shows that already.
@@ -663,12 +838,14 @@ impl qobject::Monitor {
         }
     }
 
-    fn clear_processes(mut self: Pin<&mut Self>) {
+    fn clear_tables(mut self: Pin<&mut Self>) {
         self.as_mut().rust_mut().processes.clear();
         self.as_mut().rust_mut().metrics.record_apps(&[]);
+        self.as_mut().rust_mut().network.clear();
         self.as_mut().publish_metrics();
         self.as_mut().set_process_count(0);
-        self.processes_updated();
+        self.as_mut().processes_updated();
+        self.network_updated();
     }
 
     fn apply(mut self: Pin<&mut Self>, event: Event) {
@@ -741,6 +918,24 @@ impl qobject::Monitor {
                 self.as_mut().set_process_count(count);
                 self.processes_updated();
             }
+            Event::Network(update) => {
+                let fetch: Vec<String> = {
+                    let mut pinned = self.as_mut().rust_mut();
+                    let rust: &mut MonitorRust = &mut pinned;
+                    rust.network.apply(update, geo::shared());
+                    rust.network
+                        .icons()
+                        .filter(|key| rust.assets.should_fetch(key))
+                        .cloned()
+                        .collect()
+                };
+                for key in fetch {
+                    self.command(Command::Asset { key });
+                }
+                let problem = QString::from(self.network().problem());
+                self.as_mut().set_network_problem(problem);
+                self.network_updated();
+            }
             Event::Asset { key, format, data } => {
                 if let Err(e) = self.as_mut().rust_mut().assets.store(&key, &format, &data) {
                     eprintln!("plusysmon: dropping asset: {e:#}");
@@ -768,19 +963,19 @@ impl qobject::Monitor {
             // Success shows up in the next process update.
             Event::SignalResult { error: None, .. } => {}
             Event::Lost(reason) => {
-                self.as_mut().clear_processes();
+                self.as_mut().clear_tables();
                 self.as_mut().set_disconnected();
                 self.set_status(QString::from(&format!(
                     "Connection lost ({reason}), retrying…"
                 )));
             }
             Event::Rejected(reason) => {
-                self.as_mut().clear_processes();
+                self.as_mut().clear_tables();
                 self.as_mut().set_disconnected();
                 self.set_status(QString::from(&format!("Rejected by daemon: {reason}")));
             }
             Event::Incompatible(info) => {
-                self.as_mut().clear_processes();
+                self.as_mut().clear_tables();
                 self.as_mut().set_disconnected();
                 self.as_mut().set_hostname(QString::from(&info.hostname));
                 self.as_mut().set_incompatible(true);
@@ -818,7 +1013,7 @@ impl qobject::Monitor {
                 fingerprint,
                 pinned,
             } => {
-                self.as_mut().clear_processes();
+                self.as_mut().clear_tables();
                 self.as_mut().set_disconnected();
                 self.as_mut().set_status(QString::from(&format!(
                     "Not connected: the certificate of {authority} isn't trusted"
@@ -885,6 +1080,10 @@ const ROLES: &[&str] = &[
     "gpuMemory",
     "cpuTime",
     "averageCpu",
+    "download",
+    "upload",
+    "received",
+    "sent",
 ];
 const USER_ROLE: i32 = 0x0100;
 
@@ -902,6 +1101,8 @@ pub struct ProcessModelRust {
     max_cpu: f64,
     max_memory: f64,
     max_average_cpu: f64,
+    max_download: f64,
+    max_upload: f64,
     /// With each process' lifetime CPU average (-1 while it is too young),
     /// which needs the whole table.
     rows: Vec<(Process, f64)>,
@@ -920,6 +1121,8 @@ impl Default for ProcessModelRust {
             max_cpu: 0.0,
             max_memory: 0.0,
             max_average_cpu: 0.0,
+            max_download: 0.0,
+            max_upload: 0.0,
             rows: Vec::new(),
         }
     }
@@ -987,6 +1190,11 @@ impl qobject::ProcessModel {
             .map(|(p, _)| p.stats.memory as f64)
             .fold(0.0, f64::max);
         let max_average_cpu = rows.iter().map(|&(_, a)| a).fold(0.0, f64::max);
+        let most = |value: fn(&Traffic) -> u64| {
+            let traffic = rows.iter().filter_map(|(p, _)| p.stats.network.as_ref());
+            traffic.map(value).max().unwrap_or(0) as f64
+        };
+        let (max_download, max_upload) = (most(|t| t.rx_rate), most(|t| t.tx_rate));
         let old = self.rows.len() as i32;
         let new = rows.len() as i32;
         let root = QModelIndex::default();
@@ -1014,6 +1222,8 @@ impl qobject::ProcessModel {
         self.as_mut().set_max_cpu(max_cpu);
         self.as_mut().set_max_memory(max_memory);
         self.as_mut().set_max_average_cpu(max_average_cpu);
+        self.as_mut().set_max_download(max_download);
+        self.as_mut().set_max_upload(max_upload);
         self.set_count(new);
     }
 
@@ -1039,6 +1249,7 @@ impl qobject::ProcessModel {
             return QVariant::default();
         };
         let rate = |r: Option<u64>| r.map_or(-1.0, |r| r as f64);
+        let traffic = |value: fn(&Traffic) -> u64| rate(stats.network.as_ref().map(value));
         match ROLES.get((role - USER_ROLE) as usize).copied() {
             Some("pid") => QVariant::from(&(info.pid as i32)),
             Some("name") => QVariant::from(&QString::from(&info.name)),
@@ -1055,6 +1266,10 @@ impl qobject::ProcessModel {
             Some("gpuMemory") => QVariant::from(&stats.gpu_memory.map_or(-1.0, |m| m as f64)),
             Some("cpuTime") => QVariant::from(&(stats.cpu_time_ms as f64)),
             Some("averageCpu") => QVariant::from(average_cpu),
+            Some("download") => QVariant::from(&traffic(|t| t.rx_rate)),
+            Some("upload") => QVariant::from(&traffic(|t| t.tx_rate)),
+            Some("received") => QVariant::from(&traffic(|t| t.rx_total)),
+            Some("sent") => QVariant::from(&traffic(|t| t.tx_total)),
             Some("mine") => {
                 // SAFETY: see `refresh`.
                 let uid = unsafe { self.monitor().as_ref() }.map(|m| *m.uid());

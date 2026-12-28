@@ -640,6 +640,7 @@ mod tests {
                 .collect(),
             fans: vec![],
             uptime: None,
+            network: None,
         }
     }
 

@@ -149,6 +149,10 @@ Rectangle {
                     { label: "GPU Memory", key: "gpuMemory", color: Appearance.colors.gpu },
                     { label: "Disk Read", key: "readRate", color: Appearance.colors.onSurface },
                     { label: "Disk Write", key: "writeRate", color: Appearance.colors.onSurface },
+                    { label: "Download", key: "rx_rate", color: Appearance.colors.network },
+                    { label: "Upload", key: "tx_rate", color: Appearance.colors.swap },
+                    { label: "Received", key: "rx_total", color: Appearance.colors.onSurface },
+                    { label: "Sent", key: "tx_total", color: Appearance.colors.onSurface },
                     { label: "CPU Time", key: "cpuTimeMs", color: Appearance.colors.cpu }
                 ]
 
@@ -169,6 +173,13 @@ Rectangle {
                         text: {
                             if (!root.details)
                                 return ""
+                            if (/^[rt]x_/.test(modelData.key)) {
+                                // Daemons before protocol 10 don't report it.
+                                if (root.monitor.daemonVersion < 10)
+                                    return "—"
+                                const traffic = root.details.network[modelData.key]
+                                return modelData.key.endsWith("rate") ? Format.speed(traffic) : Format.bytes(traffic)
+                            }
                             const value = root.details[modelData.key]
                             if (modelData.key === "cpu")
                                 return value.toFixed(1) + "%"

@@ -89,6 +89,8 @@ QtObject {
             return { symbol: "speed", shape: "softBurst" }
         if (unit === "seconds")
             return { symbol: "schedule", shape: "cookie6" }
+        if (unit === "rate")
+            return id.endsWith(".upload") ? { symbol: "upload", shape: "cookie7" } : { symbol: "download", shape: "cookie7" }
         if (id.startsWith("game."))
             return { symbol: "sports_esports", shape: "puffy" }
         if (id.startsWith("app."))

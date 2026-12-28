@@ -10,6 +10,9 @@ other on your network.
   graphs and values on a grid you arrange yourself.
 - **Processes and Apps**: everything running, grouped into the apps and Steam
   games you started, with search, sorting and End/Kill.
+- **Network**: a world map of where your traffic goes, live, with how much
+  each app, process and connection sends and receives. No root needed, and no
+  address is ever looked up online.
 - **GPUs**: NVIDIA (incl. per-process usage) and AMD.
 - **Sensors**: every hwmon sensor, with your own names and scaling, plus
   virtual sensors that work the same across different machines.

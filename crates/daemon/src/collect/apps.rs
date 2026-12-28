@@ -105,6 +105,11 @@ impl Apps {
         id
     }
 
+    /// The description of an app seen before.
+    pub fn info(&self, id: &str) -> Option<&AppInfo> {
+        self.infos.get(id)
+    }
+
     /// Descriptions of the given apps that haven't been sent since the last reset.
     pub fn take_new<'a>(&mut self, ids: impl Iterator<Item = &'a str>) -> Vec<AppInfo> {
         let mut new = Vec::new();
